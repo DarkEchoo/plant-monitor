@@ -159,9 +159,38 @@ without running anything.
 
 ## Resolution
 
-**All findings (M1-M4, L1-L9, and N1-N4) are PENDING the partners'
-decision.** Nothing has been marked fixed, accepted, deferred, or rejected, and
-this review did not change the design.
+**Updated 2026-11-30.** Michael asked for the design issues to be fixed. The
+findings above are unchanged and describe the design at `bdb0c96`. **Every
+change below is proposed and pending Jesse's review.** No code has changed, and
+the changes have not had a second fresh-context review.
 
-**Jesse's review and Michael's approval are PENDING.** This agent review does
-not replace either one.
+| ID | Change in `docs/design.md` | Status |
+|---|---|---|
+| M1 | Every known capture restart, and any reconnect that might be a restart, is a possible gap. The hub logs each new sensor connection and its first source number. The limits say that one restart can hide a loss. | Updated, pending Jesse |
+| M2 | Test logs go directly to files. Both programs ignore SIGPIPE, and a failed text log write stops the program. The hub still tries to save its storage log first. An SSH disconnect must not stop the test. | Updated, pending Jesse |
+| M3 | Every event and status line has a monotonic time or the clock error. Programs log the boot ID at startup, and the hub logs the range saved by each sync. While making this change, we also noted that capture's heartbeat line has only its scheduled time and its exit line has no time. Both need a small code update later. | Updated, pending Jesse |
+| M4 | The hub uses `pselect`. Stop signals are blocked except during the wait, and descriptors must be below `FD_SETSIZE`. | Updated, pending Jesse |
+| L1 | The hub calls `storage_log_flush` at 59 seconds. | Updated, pending Jesse |
+| L2 | Up to 8 connections. Extra ones are accepted, logged, and closed. If no descriptors are available, the hub waits until the next heartbeat. The suggested spare descriptor was left out to keep this simple. | Updated without the spare descriptor, pending Jesse |
+| L3 | Uses `flock` with close-on-exec and never deletes the lock file. The socket is removed before the lock is released. | Updated, pending Jesse |
+| L4 | States the exact range that may not be saved. This also covers storage review finding 6. | Updated, pending Jesse |
+| L5 | Both clocks and the boot ID are saved at the start and end of the test. | Updated, pending Jesse |
+| L6 | Planned totals are reported separately from attempts. Attempts are unknown if any sample lines are missing. | Updated, pending Jesse |
+| L7 | Live and simulated logs use separate folders. Mixed folders are refused before any log files or the socket change. | Updated, pending Jesse |
+| L8 | Explains how long capture can take to stop. At the proposed rate, planned stops wait 15 seconds before SIGKILL. | Updated, pending Jesse |
+| L9 | Adds a crash or stuck-hub row, and the limit until the supervisor exists. | Updated, pending Jesse |
+| N1 | Only raw readings are stored, and the hub takes timestamps only for START. | Updated, pending Jesse |
+| N2 | Lists the retry rules that `capture_run` already uses. | Rules listed; **both partners still need to confirm them** |
+| N3 | Says that a bus fault can stop both sensors. | Updated, pending Jesse |
+| N4 | Both programs refuse a socket path that is too long. | Updated, pending Jesse |
+
+### Review checklist
+
+- [x] Fresh-context agent review of the original design
+- [x] Design updated for the findings (N2 still needs both partners to confirm)
+- [ ] Jesse's review of the updated design and the choices above
+- [ ] Both partners confirm the open questions in PR #21, including N2
+- [ ] Michael's final approval to merge
+
+This agent review does not replace Jesse's review or Michael's approval. Hub
+coding has not started.
