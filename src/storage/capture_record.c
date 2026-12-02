@@ -2,10 +2,14 @@
 
 #include <string.h>
 
-/* stored_time: a timestamp as stored, or 0 (and *unavailable set). */
+/*
+ * stored_time: a timestamp as stored, or 0 (and *unavailable set). A read
+ * of exactly 0 is treated as missing too, because wire v1 reserves 0 to
+ * mean "missing" (docs/design.md, "Message contract (wire v1)").
+ */
 static uint64_t stored_time(int64_t ns, int err, int *unavailable)
 {
-    if (err != 0 || ns < 0) {
+    if (err != 0 || ns <= 0) {
         *unavailable = 1;
         return 0;
     }
