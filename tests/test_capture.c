@@ -1428,6 +1428,91 @@ static void test_names(void)
     assert(strcmp(capture_exit_name((capture_exit)99), "UNKNOWN") == 0);
 }
 
+/* One scripted clock read for test_read_clock_ns. */
+typedef struct {
+    int err;
+    struct timespec ts;
+    unsigned calls;
+    capture_clock last_clock;
+} one_clock;
+
+/* one_clock_read: return the scripted errno, else the scripted time. */
+static int one_clock_read(void *ctx, capture_clock clock,
+                          struct timespec *out)
+{
+    one_clock *c = ctx;
+
+    c->calls++;
+    c->last_clock = clock;
+    if (c->err != 0) {
+        return c->err;
+    }
+    *out = c->ts;
+    return 0;
+}
+
+/*
+ * test_read_clock_ns: capture_read_clock_ns reads the requested clock
+ * once, converts a good time (INT64_MAX exactly, on a 64-bit time_t),
+ * passes a read's errno through, and rejects a bad tv_nsec (EINVAL) or a
+ * negative or too large time (ERANGE), leaving *out_ns unwritten on
+ * every failure.
+ */
+static void test_read_clock_ns(void)
+{
+    one_clock c;
+    capture_env env;
+    int64_t ns;
+
+    memset(&env, 0, sizeof env);
+    env.read_clock = one_clock_read;
+    env.ctx = &c;
+
+    memset(&c, 0, sizeof c);
+    c.ts.tv_sec = 12;
+    c.ts.tv_nsec = 345;
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC, &ns) == 0);
+    assert(ns == 12 * SEC + 345);
+    assert(c.calls == 1 && c.last_clock == CAPTURE_CLOCK_MONOTONIC);
+
+    memset(&c, 0, sizeof c);
+    c.err = ENOSYS;
+    ns = -7;
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC, &ns) ==
+           ENOSYS);
+    assert(ns == -7 && c.calls == 1);
+
+    memset(&c, 0, sizeof c);
+    c.ts.tv_sec = 1;
+    c.ts.tv_nsec = SEC;
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC, &ns) ==
+           EINVAL);
+    assert(ns == -7 && c.calls == 1);
+
+    memset(&c, 0, sizeof c);
+    c.ts.tv_sec = -1;
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_WALL, &ns) == ERANGE);
+    assert(ns == -7 && c.last_clock == CAPTURE_CLOCK_WALL);
+
+    /* The largest representable time converts; one ns more is ERANGE.
+     * Needs a 64-bit time_t (a 32-bit one cannot hold these seconds). */
+    if (sizeof(time_t) < 8) {
+        puts("SKIPPED read_clock_ns INT64_MAX boundary: time_t is not "
+             "64-bit on this platform");
+        return;
+    }
+    memset(&c, 0, sizeof c);
+    c.ts.tv_sec = (time_t)(INT64_MAX / SEC);
+    c.ts.tv_nsec = (long)(INT64_MAX % SEC);
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC, &ns) == 0);
+    assert(ns == INT64_MAX);
+    ns = -7;
+    c.ts.tv_nsec = (long)(INT64_MAX % SEC) + 1;
+    assert(capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC, &ns) ==
+           ERANGE);
+    assert(ns == -7);
+}
+
 /* main: run every SIMULATED capture-core test; abort on the first failure. */
 int main(void)
 {
@@ -1454,6 +1539,7 @@ int main(void)
     test_deadline_overflow();
     test_clock_trust_reported();
     test_fatal_clock_failures();
+    test_read_clock_ns();
     test_simulated_labels();
     test_open_failure();
     test_stop_during_sleep();

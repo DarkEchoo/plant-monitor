@@ -49,6 +49,8 @@ int main(int argc, char **argv)
     capture_sink sink;
     capture_outcome outcome;
     capture_exit result;
+    int64_t exit_mono_ns = 0;
+    int exit_clock_err;
     const char *store_dir = NULL;
     static capture_store store;   /* holds the writer's batch buffer */
     int err;
@@ -99,12 +101,16 @@ int main(int argc, char **argv)
     result = capture_run(&cfg, &env, &sink, &outcome);
     rc = capture_exit_status(result);
 
-    if (capture_log_exit(stdout, cfg.sensor, env.is_simulated,
-                         &outcome) != 0) {
+    /* The exit line's time; a failed read is logged, never invented. */
+    exit_clock_err = capture_read_clock_ns(&env, CAPTURE_CLOCK_MONOTONIC,
+                                           &exit_mono_ns);
+    if (capture_log_exit(stdout, cfg.sensor, env.is_simulated, &outcome,
+                         exit_mono_ns, exit_clock_err) != 0) {
         /* stdout is broken, so the exit reason goes to stderr too. */
         fprintf(stderr, "%s: writing the exit line failed; exit=%s "
-                        "errno=%d\n", program, capture_exit_name(result),
-                outcome.exit_errno);
+                        "errno=%d mono_errno=%d\n", program,
+                capture_exit_name(result), outcome.exit_errno,
+                exit_clock_err);
         rc = 1;
     }
     err = capture_store_close(&store);
