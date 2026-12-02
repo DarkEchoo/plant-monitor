@@ -41,7 +41,14 @@
  * - Text log: every line starts LIVE or SIMULATED, then proc=hub, the
  *   event and mono_ns (or mono_ns=none and mono_errno at the end). A
  *   failed text log write returns HUB_LOG_FAILED, which is fatal; the
- *   caller still calls hub_close so storage is flushed and closed.
+ *   caller still calls hub_close so storage is flushed and closed. Once
+ *   the text log has failed, its errno and every storage result
+ *   (store_error, store_sync, store_close, final_counts) are also
+ *   written to h->err, so a storage loss is never left unreported.
+ * - Gaps: a sensor's first source sequence on a new connection that does
+ *   not follow the last one accepted for that sensor is logged as a
+ *   possible_gap (docs/design.md, "Finding missing readings").
+ * - hub_close logs final_counts, the heartbeat counters at shutdown.
  * - No reading is ever invented: a connection that ends with bytes of an
  *   incomplete message logs and counts them as a partial message, and a
  *   connection closed for any reason other than end-of-file logs that its
@@ -99,8 +106,15 @@ typedef struct {
     capture_clock_trust trust;
 } hub_start;
 
+/* A monotonic clock read: 0 and *ns, or an errno. */
+typedef int (*hub_clock_fn)(void *ctx, uint64_t *ns);
+
 typedef struct {
     FILE *log;
+    FILE *err;                   /* stderr: storage results are repeated
+                                    here once the text log has failed */
+    hub_clock_fn read_clock;     /* NULL: no fresh time after a sync */
+    void *clock_ctx;
     int simulated;
     storage_log_writer writer;
     hub_connection conns[HUB_MAX_CONNECTIONS];
@@ -109,6 +123,9 @@ typedef struct {
     hub_counts soil;
     hub_counts unknown;
     uint64_t stored_through;     /* last sequence a successful sync saved */
+    uint32_t last_source[3];     /* by record type: last accepted source
+                                    sequence, across connections */
+    int seen_sensor[3];          /* by record type: any accepted yet */
     uint64_t now_ns;             /* the caller's latest monotonic time */
     int now_errno;               /* nonzero: that clock read failed */
     uint64_t next_heartbeat_ns;
@@ -127,6 +144,13 @@ typedef struct {
 hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
                     const hub_start *start,
                     const struct storage_log_sys *sys);
+
+/*
+ * hub_set_clock: after each successful sync, read the monotonic clock
+ * with fn, so the store_sync line carries the time right after the
+ * fdatasync (docs/design.md, "Sample-to-storage latency").
+ */
+void hub_set_clock(hub *h, hub_clock_fn fn, void *ctx);
 
 /* hub_log_file_name: this mode's log file name. */
 const char *hub_log_file_name(int simulated);

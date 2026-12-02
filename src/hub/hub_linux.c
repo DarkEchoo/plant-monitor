@@ -103,6 +103,64 @@ static hub_status failed_with(hub_proc *p, const char *event,
     return HUB_PROCESS_FAILED;
 }
 
+/*
+ * stop_pending: a stop was requested, or SIGTERM/SIGINT is pending. On
+ * Linux, pselect that finds a descriptor ready restores the blocked mask
+ * without running a pending handler, so under a steady stream of data
+ * the flag alone could stay unset indefinitely.
+ */
+static int stop_pending(hub_proc *p)
+{
+    sigset_t pending;
+
+    if (p->env.stop_requested(p->env.ctx)) {
+        return 1;
+    }
+    if (sigpending(&pending) != 0) {
+        (void)log_errno(p, "signal_error", "sigpending", errno);
+        return 0;
+    }
+    return sigismember(&pending, SIGTERM) == 1 ||
+           sigismember(&pending, SIGINT) == 1;
+}
+
+/* mono_clock: hub_clock_fn for the core: CLOCK_MONOTONIC. */
+static int mono_clock(void *ctx, uint64_t *ns)
+{
+    hub_proc *p = ctx;
+    int64_t v = 0;
+    int err = read_ns(&p->env, CAPTURE_CLOCK_MONOTONIC, &v);
+
+    *ns = (uint64_t)v;
+    return err;
+}
+
+/*
+ * by_age: the open slots in order of connection number, oldest first,
+ * so an old connection's end-of-file is handled before a newer
+ * connection for the same sensor is read. Returns how many.
+ */
+static int by_age(const hub *h, int order[HUB_MAX_CONNECTIONS])
+{
+    int n = 0;
+    int i;
+
+    for (i = 0; i < HUB_MAX_CONNECTIONS; i++) {
+        int j;
+
+        if (!h->conns[i].in_use) {
+            continue;
+        }
+        for (j = n; j > 0 && h->conns[order[j - 1]].id > h->conns[i].id;
+             j--) {
+            order[j] = order[j - 1];
+        }
+        order[j] = i;
+        n++;
+    }
+    return n;
+}
+
 /* close_fd: close fd, logging a failure (never retried: see log_writer). */
 static hub_status close_fd(hub_proc *p, int fd, const char *what)
 {
@@ -428,9 +486,12 @@ static hub_status accept_ready(hub_proc *p)
         if (err != 0 || fd >= FD_SETSIZE) {
             hub_status c;
 
-            st = err != 0 ? log_errno(p, "conn_refused", "flags", err)
-                          : hub_logf(&p->core, "conn_refused",
-                                     " reason=fd_setsize fd=%d", fd);
+            st = err != 0
+                     ? hub_logf(&p->core, "conn_refused",
+                                " reason=flags errno=%d unread=unknown", err)
+                     : hub_logf(&p->core, "conn_refused",
+                                " reason=fd_setsize fd=%d unread=unknown",
+                                fd);
             c = close_fd(p, fd, "refused");
             st = st != HUB_OK ? st : c;
             if (fatal(st)) {
@@ -460,10 +521,13 @@ static hub_status wait_once(hub_proc *p, const sigset_t *wait_mask)
     struct timespec ts;
     uint64_t wait_ns = hub_wait_ns(&p->core);
     int maxfd = -1;
+    int order[HUB_MAX_CONNECTIONS];
     int listen_ready;
     int clock_err;
+    int count;
     int err;
     int i;
+    int k;
     int n;
 
     FD_ZERO(&rd);
@@ -498,13 +562,19 @@ static hub_status wait_once(hub_proc *p, const sigset_t *wait_mask)
         }
         return failed_with(p, "wait_error", "pselect", err);
     }
+    if (stop_pending(p)) {
+        return HUB_OK;   /* the shutdown drain reads what is ready */
+    }
     listen_ready = !p->accept_paused && FD_ISSET(p->listen_fd, &rd);
-    /* Existing connections first, including final data before EOF. */
-    for (i = 0; i < HUB_MAX_CONNECTIONS; i++) {
+    /* Existing connections first, oldest first, including final data
+     * before end-of-file. */
+    count = by_age(&p->core, order);
+    for (k = 0; k < count; k++) {
         int done;
         int idle;
         hub_status st;
 
+        i = order[k];
         if (!p->core.conns[i].in_use || !FD_ISSET(p->core.conns[i].fd, &rd)) {
             continue;
         }
@@ -523,19 +593,24 @@ static hub_status wait_once(hub_proc *p, const sigset_t *wait_mask)
  */
 static hub_status drain(hub_proc *p)
 {
+    int order[HUB_MAX_CONNECTIONS];
     uint64_t deadline;
     int expired = 0;
     hub_status st = HUB_OK;
+    int count;
     int i;
+    int k;
 
     if (set_time(p) != 0) {
         expired = 1;   /* no clock: no reading time can be measured */
     }
     deadline = p->core.now_ns + HUB_DRAIN_LIMIT_NS;
-    for (i = 0; i < HUB_MAX_CONNECTIONS && !expired && !fatal(st); i++) {
+    count = by_age(&p->core, order);
+    for (k = 0; k < count && !expired && !fatal(st); k++) {
         int done = 0;
         int idle = 0;
 
+        i = order[k];
         /* One chunk per call, so the time limit is checked between. */
         while (p->core.conns[i].in_use && !done && !idle) {
             st = read_conn(p, i, 1, &done, &idle);
@@ -584,7 +659,7 @@ static hub_status run_loop(hub_proc *p, const sigset_t *wait_mask)
         hub_status st;
         int err;
 
-        if (p->env.stop_requested(p->env.ctx)) {
+        if (stop_pending(p)) {
             return HUB_OK;
         }
         err = set_time(p);
@@ -620,9 +695,22 @@ static int shut_down(hub_proc *p, hub_status loop_st, int opened)
     hub_status st;
 
     if (!failed && p->listen_fd >= 0) {
-        /* Connections the kernel already queued are drained too. */
+        /* Remove the path first, so no new connection can join the
+         * queue; then accept what the kernel already queued, so it is
+         * drained too. A sender now gets ENOENT and logs a drop. */
+        if (p->socket_bound) {
+            if (unlink(p->sock_path) != 0) {
+                (void)log_errno(p, "socket_error", "unlink", errno);
+                failed = 1;
+            }
+            p->socket_bound = 0;
+        }
         st = accept_ready(p);
-        failed = fatal(st);
+        failed |= fatal(st);
+    } else if (p->listen_fd >= 0) {
+        /* No accept after a failure: anything still queued is unknown. */
+        (void)hub_logf(&p->core, "listen_closed",
+                       " queued_connections=unknown unread=unknown");
     }
     if (p->listen_fd >= 0) {
         failed |= close_fd(p, p->listen_fd, "listen") != HUB_OK;
@@ -672,6 +760,7 @@ int hub_run(const hub_options *opt, FILE *log)
     p.lock_fd = -1;
     p.listen_fd = -1;
     p.core.log = log;
+    p.core.err = stderr;
     p.core.simulated = opt->simulated != 0;
     capture_linux_env(&p.env);
     (void)set_time(&p);
@@ -727,6 +816,7 @@ int hub_run(const hub_options *opt, FILE *log)
         rc = shut_down(&p, st, st != HUB_STORAGE_FAILED);
         goto restore;
     }
+    hub_set_clock(&p.core, mono_clock, &p);
     st = listen_socket(&p, stale);
     if (st == HUB_OK) {
         st = run_loop(&p, &wait_mask);

@@ -142,10 +142,42 @@ static const char *read_text(const char *path)
     return text;
 }
 
-/* text_has: true if the text log at path contains s. */
+/*
+ * text_has: true if the text log at path contains s anywhere, however
+ * long the log (read in chunks that overlap by strlen(s) - 1 bytes).
+ */
 static int text_has(const char *path, const char *s)
 {
-    return strstr(read_text(path), s) != NULL;
+    static char chunk[TEXT_CAP];
+    size_t keep = strlen(s) - 1;
+    size_t have = 0;
+    FILE *f = fopen(path, "r");
+    int found = 0;
+
+    assert(keep < TEXT_CAP / 2);
+    if (f == NULL) {
+        return 0;
+    }
+    for (;;) {
+        size_t n = fread(chunk + have, 1, sizeof chunk - 1 - have, f);
+
+        if (n == 0) {
+            break;
+        }
+        have += n;
+        chunk[have] = '\0';
+        if (strstr(chunk, s) != NULL) {
+            found = 1;
+            break;
+        }
+        if (have > keep) {
+            memmove(chunk, chunk + have - keep, keep);
+            have = keep;
+        }
+    }
+    assert(!ferror(f));
+    assert(fclose(f) == 0);
+    return found;
 }
 
 /* wait_text: wait until the text log contains s; false on timeout. */
@@ -643,6 +675,58 @@ static void test_drain_on_stop(void)
     remove_temp();
 }
 
+/*
+ * test_stop_under_load: a sender that never pauses cannot hold off a
+ * stop: the hub drains for at most 2 s and exits cleanly, logging the
+ * flooding connection's later readings as unknown.
+ */
+static void test_stop_under_load(void)
+{
+    long long sent_stop;
+    pid_t pid;
+    pid_t flood;
+    int status;
+
+    make_temp_dir();
+    pid = start_hub(temp_dir, text_path, 1, 0);
+    wait_listening(text_path);
+    flood = fork();
+    assert(flood >= 0);
+    if (flood == 0) {
+        /* 85 messages (4080 bytes) per write keep data always queued,
+         * so the hub's waits keep finding it ready. */
+        static uint8_t buf[85 * WIRE_MESSAGE_SIZE_BYTES];
+        long long end = now_ms() + WAIT_MS;
+        uint32_t seq = 1;
+        size_t k;
+        int fd;
+
+        (void)signal(SIGPIPE, SIG_IGN);
+        fd = connect_hub(temp_dir);
+        while (now_ms() < end) {
+            for (k = 0; k < 85; k++) {
+                message(STORAGE_RECORD_TYPE_LIGHT, seq++,
+                        buf + k * WIRE_MESSAGE_SIZE_BYTES);
+            }
+            if (write(fd, buf, sizeof buf) != (ssize_t)sizeof buf) {
+                break;   /* the hub closed the connection */
+            }
+        }
+        (void)close(fd);
+        _exit(0);
+    }
+    assert(wait_text(text_path, "sensor=light sequence="));
+    sent_stop = now_ms();
+    assert(stop_hub(pid) == 0);
+    assert(now_ms() - sent_stop < 8000);
+    assert(kill(flood, SIGKILL) == 0 || errno == ESRCH);
+    assert(waitpid(flood, &status, 0) == flood);
+    assert(text_has(text_path, " event=stopping "));
+    assert(text_has(text_path, "unread=unknown"));
+    assert_clean_after_stop();
+    remove_temp();
+}
+
 /* mono_of: the mono_ns value on the first line containing event. */
 static unsigned long long mono_of(const char *path, const char *event)
 {
@@ -657,19 +741,24 @@ static unsigned long long mono_of(const char *path, const char *event)
 
 /*
  * test_line_times: a line logged after a long wait carries the time it
- * happened, not the time read before the wait.
+ * happened, not the time read before the wait; and a stop that arrives
+ * during an idle wait ends it at once.
  */
 static void test_line_times(void)
 {
     unsigned long long listening;
     unsigned long long stopping;
+    long long sent_stop;
     pid_t pid;
 
     make_temp_dir();
     pid = start_hub(temp_dir, text_path, 1, 0);
     wait_listening(text_path);
     sleep_ms(1500);
+    sent_stop = now_ms();
     assert(stop_hub(pid) == 0);
+    /* An idle hub stops at once, not at its next 10 s heartbeat. */
+    assert(now_ms() - sent_stop < 5000);
     listening = mono_of(text_path, " event=listening ");
     stopping = mono_of(text_path, " event=stopping ");
     assert(stopping >= listening + 1000000000ULL);
@@ -791,6 +880,7 @@ int main(void)
     test_mixed_logs();
     test_stop_before_wait();
     test_drain_on_stop();
+    test_stop_under_load();
     test_line_times();
     test_socket_path();
 

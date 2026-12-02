@@ -28,10 +28,11 @@
  * and below FD_SETSIZE. A failed accept for lack of descriptors or
  * memory pauses accepting until the next heartbeat.
  *
- * Stop (SIGTERM or SIGINT): accept connections already queued, close the
- * listening socket, read every connection until end-of-file or EAGAIN
- * for at most HUB_DRAIN_LIMIT_NS in total, flush and close the log,
- * remove the socket, release the lock.
+ * Stop (SIGTERM or SIGINT, also when still pending after a wait that
+ * found data): remove the socket path, accept connections already
+ * queued, close the listening socket, read every connection (oldest
+ * first) until end-of-file or EAGAIN for at most HUB_DRAIN_LIMIT_NS in
+ * total, flush and close the log, release the lock.
  *
  * Fatal errors (storage, text log, clock, pselect): close every
  * connection (later readings unknown), still flush and close the log if

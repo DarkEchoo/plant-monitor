@@ -310,6 +310,9 @@ static void test_two_sensors_shared_numbering(void)
     assert(has(log, "event=store_close mono_ns=100000000000 result=OK "
                     "first_sequence=2 last_sequence=5 records=4 "
                     "stored_through=5"));
+    assert(has(log, "event=final_counts mono_ns=100000000000 connections=0 "
+                    "next_sequence=6 buffered=0 stored_through=5 "
+                    "light_received=2 light_accepted=2 "));
 
     assert(read_records(recs, MAX_RECORDS) == 5);
     assert(recs[1].sequence == 2 && recs[1].source_sequence == 1 &&
@@ -470,7 +473,7 @@ static void test_connection_limit(void)
     assert(hub_connection_open(&h, 99, &slot) == HUB_OK);
     assert(slot == -1);
     assert(has(log, "event=conn_refused mono_ns=100000000000 reason=limit "
-                    "open=8 limit=8"));
+                    "open=8 limit=8 unread=unknown"));
     assert(hub_connection_end(&h, slots[3], HUB_END_EOF, 0) == HUB_OK);
     assert(hub_connection_open(&h, 99, &slot) == HUB_OK);
     assert(slot == slots[3]);
@@ -618,7 +621,9 @@ static void test_sync_failure_on_full_batch(void)
     assert(strstr(text, "event=store_error mono_ns=100000000000 op=append "
                         "result=OS_ERROR stage=SYNC errno=5 ") != NULL);
     assert(strstr(text, " stored_through=1 unsaved_first=2 unsaved_last=33 "
-                        "unsaved_records=32") != NULL);
+                        "unsaved_records=32 record_sequence=33 "
+                        "record_sensor=soil record_source_sequence=32")
+           != NULL);
     /* The 32nd record was counted as received but not as accepted. */
     assert(h.soil.received == 32 && h.soil.accepted == 31);
     assert(hub_connection_end(&h, a, HUB_END_HUB_FAILED, 0) == HUB_OK);
@@ -704,6 +709,7 @@ static void test_text_log_failure(void)
     storage_record recs[MAX_RECORDS];
     hub_start start;
     uint8_t two[2 * WIRE_MESSAGE_SIZE_BYTES];
+    FILE *err_out;
     FILE *full = fopen("/dev/full", "w");
     int a;
     int slot = -2;
@@ -719,6 +725,8 @@ static void test_text_log_failure(void)
     assert(hub_open(&h, full, temp_dir, 1, &start, &fault_sys) ==
            HUB_LOG_FAILED);
     assert(h.writer.is_open && h.log_failed);
+    h.err = err_out = tmpfile();
+    assert(err_out != NULL);
     assert(hub_connection_open(&h, 10, &slot) == HUB_LOG_FAILED);
     a = slot;
     assert(a >= 0);
@@ -735,7 +743,137 @@ static void test_text_log_failure(void)
     assert(read_records(recs, MAX_RECORDS) == 4);
     assert(recs[1].source_sequence == 1 && recs[1].sequence == 2);
     assert(recs[3].source_sequence == 3 && recs[3].sequence == 4);
+    /* The saved range still reaches stderr. */
+    assert(strstr(read_text(err_out), "event=store_sync mono_ns=100000000000 "
+                  "first_sequence=2 last_sequence=4 records=3 reason=close")
+           != NULL);
+    assert(strstr(text, "event=final_counts ") != NULL);
+    assert(fclose(err_out) == 0);
     assert(fclose(full) == 0 || errno == ENOSPC);
+    remove_temp();
+}
+
+/*
+ * test_storage_loss_after_log_failure: the text log has failed, then the
+ * final flush fails too: the unsaved range is reported on stderr (h.err),
+ * so the loss is not left unreported.
+ */
+static void test_storage_loss_after_log_failure(void)
+{
+    static hub h;
+    hub_start start;
+    FILE *full = fopen("/dev/full", "w");
+    FILE *err_out = tmpfile();
+    int slot = -2;
+
+    assert(full != NULL && err_out != NULL);
+    assert(setvbuf(full, NULL, _IONBF, 0) == 0);
+    memset(&start, 0, sizeof start);
+    start.mono_ns = (int64_t)T0;
+    start.wall_ns = (int64_t)WALL_NS;
+    fault_reset();
+    make_temp_dir();
+    assert(hub_open(&h, full, temp_dir, 1, &start, &fault_sys) ==
+           HUB_LOG_FAILED);
+    h.err = err_out;
+    assert(hub_connection_open(&h, 10, &slot) == HUB_LOG_FAILED);
+    assert(send(&h, slot, STORAGE_RECORD_TYPE_SOIL, 1) == HUB_LOG_FAILED);
+    assert(send(&h, slot, STORAGE_RECORD_TYPE_SOIL, 2) == HUB_LOG_FAILED);
+    assert(hub_connection_end(&h, slot, HUB_END_HUB_FAILED, 0) ==
+           HUB_LOG_FAILED);
+    fault.fdatasync_errno = EIO;
+    assert(hub_close(&h) == HUB_STORAGE_FAILED);
+    read_text(err_out);
+    assert(strstr(text, "SIMULATED proc=hub event=store_error "
+                        "mono_ns=100000000000 op=close result=OS_ERROR "
+                        "stage=SYNC errno=5 ") != NULL);
+    assert(strstr(text, " stored_through=1 unsaved_first=2 unsaved_last=3 "
+                        "unsaved_records=2") != NULL);
+    assert(strstr(text, "event=final_counts ") != NULL);
+    assert(fclose(err_out) == 0);
+    assert(fclose(full) == 0 || errno == ENOSPC);
+    remove_temp();
+}
+
+/* fake_clock: hands out *(uint64_t *)ctx, or fails when it is 0. */
+static int fake_clock(void *ctx, uint64_t *ns)
+{
+    uint64_t t = *(const uint64_t *)ctx;
+
+    if (t == 0) {
+        return EINVAL;
+    }
+    *ns = t;
+    return 0;
+}
+
+/*
+ * test_sync_time: store_sync carries the time read right after the
+ * sync, not the time read before it (sample-to-storage latency).
+ */
+static void test_sync_time(void)
+{
+    static hub h;
+    uint64_t after_sync = T0 + 61 * SEC;
+    FILE *log = open_hub(&h);
+    int a = connect_slot(&h, 10);
+
+    hub_set_clock(&h, fake_clock, &after_sync);
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 1) == HUB_OK);
+    hub_set_time(&h, T0 + HUB_FLUSH_AGE_NS, 0);
+    assert(hub_timers(&h) == HUB_OK);
+    assert(has(log, "event=store_sync mono_ns=161000000000 "
+                    "first_sequence=2 last_sequence=2 records=1 reason=age"));
+    after_sync = 0;   /* a failed read after the sync is shown as such */
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 2) == HUB_OK);
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    assert(has(log, "event=store_sync mono_ns=none first_sequence=3 "
+                    "last_sequence=3 records=1 reason=close mono_errno=22"));
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_possible_gap: a new connection whose first source sequence does
+ * not follow the sensor's last accepted one is a possible gap; one that
+ * follows is not. The first connection only sets the starting point.
+ */
+static void test_possible_gap(void)
+{
+    static hub h;
+    FILE *log = open_hub(&h);
+    int a = connect_slot(&h, 10);
+
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 4) == HUB_OK);
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 5) == HUB_OK);
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+    assert(!has(log, "event=possible_gap"));
+
+    a = connect_slot(&h, 11);   /* a reconnect that loses nothing */
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 6) == HUB_OK);
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+    assert(!has(log, "event=possible_gap"));
+
+    a = connect_slot(&h, 12);   /* 7 and 8 never arrived */
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 9) == HUB_OK);
+    assert(has(log, "event=possible_gap mono_ns=100000000000 sensor=light "
+                    "conn=3 previous_last_source_sequence=6 "
+                    "first_source_sequence=9"));
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+
+    a = connect_slot(&h, 13);   /* a capture restart starts at 1 again */
+    assert(send(&h, a, STORAGE_RECORD_TYPE_LIGHT, 1) == HUB_OK);
+    assert(has(log, "previous_last_source_sequence=9 "
+                    "first_source_sequence=1"));
+    /* Soil has its own starting point. */
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+    a = connect_slot(&h, 14);
+    assert(send(&h, a, STORAGE_RECORD_TYPE_SOIL, 30) == HUB_OK);
+    assert(!has(log, "sensor=soil conn=5 previous"));
+    assert(hub_connection_end(&h, a, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    assert(fclose(log) == 0);
     remove_temp();
 }
 
@@ -798,6 +936,9 @@ int main(void)
     test_close_failures();
     test_open_failure();
     test_text_log_failure();
+    test_storage_loss_after_log_failure();
+    test_sync_time();
+    test_possible_gap();
     test_heartbeat_counts();
     test_names();
 
