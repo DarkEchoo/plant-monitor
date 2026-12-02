@@ -60,6 +60,14 @@ CAPTURE_PROG_SRCS := src/capture_main.c src/capture_store.c \
 CAPTURE_PROG_HDRS := $(CAPTURE_STORE_HDRS) $(CAPTURE_LINUX_HDRS) \
 	$(CAPTURE_ARGS_HDRS)
 DUMP_TARGET := $(BUILD_DIR)/storage-dump
+# hub core: the one writer of the shared log (no socket, clock or signal).
+HUB_TEST_TARGET := $(BUILD_DIR)/test_hub
+HUB_SRCS := src/hub/hub.c src/ipc/wire.c src/storage/capture_record.c \
+	$(LOG_SRCS)
+HUB_HDRS := include/hub/hub.h include/ipc/wire.h \
+	include/storage/capture_record.h include/sensors/capture.h \
+	include/sensors/bh1750.h include/sensors/seesaw_soil.h \
+	include/sensors/i2c_transport.h $(LOG_HDRS)
 # wire v1: the capture-to-hub message, shared by the capture sink and hub.
 WIRE_TEST_TARGET := $(BUILD_DIR)/test_wire
 WIRE_SRCS := src/ipc/wire.c src/storage/capture_record.c $(RECORD_SRCS)
@@ -139,9 +147,12 @@ $(RECORD_TEST_TARGET): tests/test_storage_record.c $(RECORD_SRCS) $(RECORD_HDRS)
 
 # The test also links the BH1750 driver to check WIRE_LIGHT_MAX_VALID_MLX.
 $(WIRE_TEST_TARGET): tests/test_wire.c $(WIRE_SRCS) $(WIRE_HDRS) \
-	src/sensors/bh1750.c | $(BUILD_DIR)
+	src/sensors/bh1750.c src/sensors/i2c_transport.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_wire.c $(WIRE_SRCS) src/sensors/bh1750.c \
 		src/sensors/i2c_transport.c -o $(WIRE_TEST_TARGET)
+
+$(HUB_TEST_TARGET): tests/test_hub.c $(HUB_SRCS) $(HUB_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_hub.c $(HUB_SRCS) -o $(HUB_TEST_TARGET)
 
 $(LOG_TEST_TARGET): tests/test_storage_log.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_storage_log.c $(LOG_SRCS) -o $(LOG_TEST_TARGET)
@@ -151,7 +162,7 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET)
+	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
 	./$(LINUX_TEST_TARGET)
@@ -166,6 +177,7 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(LOG_TEST_TARGET)
 	./$(CAPTURE_STORE_TEST_TARGET)
 	./$(WIRE_TEST_TARGET)
+	./$(HUB_TEST_TARGET)
 
 ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-fno-omit-frame-pointer -g
@@ -179,7 +191,7 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET)
+	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TRANSPORT_TEST_TARGET) && \
@@ -194,7 +206,8 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(RECORD_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(LOG_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_STORE_TEST_TARGET) && \
-		valgrind --leak-check=full --error-exitcode=1 ./$(WIRE_TEST_TARGET); \
+		valgrind --leak-check=full --error-exitcode=1 ./$(WIRE_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_TEST_TARGET); \
 	else \
 		echo "valgrind is not installed"; exit 1; \
 	fi

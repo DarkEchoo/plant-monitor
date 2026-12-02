@@ -1,0 +1,579 @@
+#include "hub/hub.h"
+
+#include "storage/capture_record.h"
+#include "../storage/log_writer_sys.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <string.h>
+
+/* ---- names ---- */
+
+/* label: the prefix every line starts with. */
+static const char *label(const hub *h)
+{
+    return h->simulated ? "SIMULATED" : "LIVE";
+}
+
+/* status_name: stable text for a storage_log_status. */
+static const char *status_name(storage_log_status status)
+{
+    switch (status) {
+    case STORAGE_LOG_OK: return "OK";
+    case STORAGE_LOG_ARGUMENT: return "ARGUMENT";
+    case STORAGE_LOG_NOT_OPEN: return "NOT_OPEN";
+    case STORAGE_LOG_MISALIGNED: return "MISALIGNED";
+    case STORAGE_LOG_BAD_RECORD: return "BAD_RECORD";
+    case STORAGE_LOG_SIMULATED_MISMATCH: return "SIMULATED_MISMATCH";
+    case STORAGE_LOG_SEQUENCE: return "SEQUENCE";
+    case STORAGE_LOG_OS_ERROR: return "OS_ERROR";
+    case STORAGE_LOG_FAILED: return "FAILED";
+    case STORAGE_LOG_ALREADY_OPEN: return "ALREADY_OPEN";
+    case STORAGE_LOG_BAD_TAIL: return "BAD_TAIL";
+    default: return "UNKNOWN";
+    }
+}
+
+/* stage_name: stable text for a storage_log_stage. */
+static const char *stage_name(storage_log_stage stage)
+{
+    switch (stage) {
+    case STORAGE_LOG_STAGE_NONE: return "NONE";
+    case STORAGE_LOG_STAGE_OPEN_DIR: return "OPEN_DIR";
+    case STORAGE_LOG_STAGE_OPEN_FILE: return "OPEN_FILE";
+    case STORAGE_LOG_STAGE_STAT: return "STAT";
+    case STORAGE_LOG_STAGE_SYNC_DIR: return "SYNC_DIR";
+    case STORAGE_LOG_STAGE_CLOSE_DIR: return "CLOSE_DIR";
+    case STORAGE_LOG_STAGE_WRITE: return "WRITE";
+    case STORAGE_LOG_STAGE_SYNC: return "SYNC";
+    case STORAGE_LOG_STAGE_CLOSE_FILE: return "CLOSE_FILE";
+    case STORAGE_LOG_STAGE_READ_TAIL: return "READ_TAIL";
+    default: return "UNKNOWN";
+    }
+}
+
+/* sensor_name: a record type as a sensor name; 0 is "unknown". */
+static const char *sensor_name(uint8_t record_type)
+{
+    switch (record_type) {
+    case STORAGE_RECORD_TYPE_LIGHT: return "light";
+    case STORAGE_RECORD_TYPE_SOIL: return "soil";
+    default: return "unknown";
+    }
+}
+
+/* hub_status_name: see hub.h. */
+const char *hub_status_name(hub_status s)
+{
+    switch (s) {
+    case HUB_OK: return "OK";
+    case HUB_CLOSE_CONNECTION: return "CLOSE_CONNECTION";
+    case HUB_STORAGE_FAILED: return "STORAGE_FAILED";
+    case HUB_LOG_FAILED: return "LOG_FAILED";
+    }
+    return "UNKNOWN";
+}
+
+/* hub_end_reason_name: see hub.h. */
+const char *hub_end_reason_name(hub_end_reason r)
+{
+    switch (r) {
+    case HUB_END_EOF: return "EOF";
+    case HUB_END_REJECTED: return "REJECTED";
+    case HUB_END_READ_ERROR: return "READ_ERROR";
+    case HUB_END_DRAIN_LIMIT: return "DRAIN_LIMIT";
+    case HUB_END_SHUTDOWN: return "SHUTDOWN";
+    case HUB_END_HUB_FAILED: return "HUB_FAILED";
+    }
+    return "UNKNOWN";
+}
+
+/* hub_log_file_name: see hub.h. */
+const char *hub_log_file_name(int simulated)
+{
+    return simulated ? STORAGE_LOG_SIMULATED_PREFIX HUB_LOG_FILE_NAME
+                     : HUB_LOG_FILE_NAME;
+}
+
+/* ---- text log ---- */
+
+/* line_start: LIVE|SIMULATED, proc=hub, the event and the time. */
+static void line_start(const hub *h, const char *event)
+{
+    fprintf(h->log, "%s proc=hub event=%s", label(h), event);
+    if (h->now_errno == 0) {
+        fprintf(h->log, " mono_ns=%" PRIu64, h->now_ns);
+    } else {
+        fputs(" mono_ns=none", h->log);
+    }
+}
+
+/*
+ * line_end: the clock error (if any), the newline, and a flush. A failed
+ * write is sticky (log_failed) and returns HUB_LOG_FAILED.
+ */
+static hub_status line_end(hub *h)
+{
+    if (h->now_errno != 0) {
+        fprintf(h->log, " mono_errno=%d", h->now_errno);
+    }
+    fputc('\n', h->log);
+    if (fflush(h->log) != 0 || ferror(h->log)) {
+        h->log_failed = 1;
+    }
+    return h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+}
+
+/* worse: the more serious of two statuses (fatal beats the rest). */
+static hub_status worse(hub_status a, hub_status b)
+{
+    if (a == HUB_STORAGE_FAILED || b == HUB_STORAGE_FAILED) {
+        return HUB_STORAGE_FAILED;
+    }
+    if (a == HUB_LOG_FAILED || b == HUB_LOG_FAILED) {
+        return HUB_LOG_FAILED;
+    }
+    return a != HUB_OK ? a : b;
+}
+
+/* counts_for: the counters for a record type (0: unknown). */
+static hub_counts *counts_for(hub *h, uint8_t record_type)
+{
+    switch (record_type) {
+    case STORAGE_RECORD_TYPE_LIGHT: return &h->light;
+    case STORAGE_RECORD_TYPE_SOIL: return &h->soil;
+    default: return &h->unknown;
+    }
+}
+
+/* ---- storage ---- */
+
+/* log_synced: a store_sync line for a range a successful sync saved. */
+static hub_status log_synced(hub *h, uint64_t first, uint64_t last,
+                             const char *reason)
+{
+    h->stored_through = last;
+    line_start(h, "store_sync");
+    fprintf(h->log, " first_sequence=%" PRIu64 " last_sequence=%" PRIu64
+            " records=%" PRIu64 " reason=%s", first, last, last - first + 1,
+            reason);
+    return line_end(h);
+}
+
+/*
+ * after_write: if a write left the batch empty, it was saved: log the
+ * range from stored_through + 1 to next_sequence - 1.
+ */
+static hub_status after_write(hub *h, const char *reason)
+{
+    uint64_t last = h->writer.next_sequence - 1;
+
+    if (h->writer.buffered_records != 0 || last <= h->stored_through) {
+        return HUB_OK;
+    }
+    return log_synced(h, h->stored_through + 1, last, reason);
+}
+
+/*
+ * storage_failed: log a failed storage operation with what is saved and
+ * what may not be, close the log (the writer never retries), and make
+ * every later call return HUB_STORAGE_FAILED. The unsaved range is every
+ * record the writer still counts as buffered: on a failed write or sync
+ * it keeps them, and next_sequence has already passed them.
+ */
+static hub_status storage_failed(hub *h, const char *op,
+                                 storage_log_result r)
+{
+    uint64_t unsaved = h->writer.buffered_records;
+    uint64_t next = h->writer.next_sequence;
+
+    line_start(h, "store_error");
+    fprintf(h->log, " op=%s result=%s stage=%s errno=%d", op,
+            status_name(r.status), stage_name(r.stage), r.os_errno);
+    if (r.os_errno != 0) {
+        fprintf(h->log, " errno_text=\"%s\"", strerror(r.os_errno));
+    }
+    fprintf(h->log, " stored_through=%" PRIu64, h->stored_through);
+    if (unsaved == 0) {
+        fputs(" unsaved=none", h->log);
+    } else {
+        fprintf(h->log, " unsaved_first=%" PRIu64 " unsaved_last=%" PRIu64
+                " unsaved_records=%" PRIu64, next - unsaved, next - 1,
+                unsaved);
+    }
+    (void)line_end(h);
+    if (h->writer.is_open) {
+        /* Closes the fd; a failed writer is not flushed again. */
+        (void)storage_log_close(&h->writer);
+    }
+    h->storage_failed = 1;
+    return HUB_STORAGE_FAILED;
+}
+
+/* hub_open: see hub.h. */
+hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
+                    const hub_start *start,
+                    const struct storage_log_sys *sys)
+{
+    const char *name = hub_log_file_name(simulated);
+    storage_record rec;
+    storage_log_result r;
+    hub_status st;
+
+    memset(h, 0, sizeof *h);
+    h->log = log;
+    h->simulated = simulated != 0;
+    h->writer.fd = -1;
+    hub_set_time(h, start->mono_ns >= 0 ? (uint64_t)start->mono_ns : 0,
+                 start->mono_errno != 0 ? start->mono_errno
+                 : start->mono_ns < 0 ? ERANGE : 0);
+    h->next_heartbeat_ns = h->now_ns;
+
+    r = sys != NULL ? storage_log_open_sys(&h->writer, dir_path, name,
+                                           HUB_FIRST_SEQUENCE, h->simulated,
+                                           sys)
+                    : storage_log_open(&h->writer, dir_path, name,
+                                       HUB_FIRST_SEQUENCE, h->simulated);
+    if (r.status != STORAGE_LOG_OK) {
+        return storage_failed(h, "open", r);
+    }
+    line_start(h, "store_open");
+    fprintf(h->log, " dir=%s file=%s first_sequence=%" PRIu64, dir_path,
+            name, HUB_FIRST_SEQUENCE);
+    st = line_end(h);
+
+    storage_record_start(HUB_FIRST_SEQUENCE, h->simulated, start->wall_ns,
+                         start->wall_errno, start->mono_ns,
+                         start->mono_errno, start->trust, &rec);
+    r = storage_log_append(&h->writer, &rec, h->now_ns);
+    if (r.status == STORAGE_LOG_OK) {
+        r = storage_log_flush(&h->writer);
+    }
+    if (r.status != STORAGE_LOG_OK) {
+        return storage_failed(h, "start", r);
+    }
+    st = worse(st, after_write(h, "start"));
+    return worse(st, hub_timers(h));   /* the first heartbeat */
+}
+
+/* hub_set_time: see hub.h. */
+void hub_set_time(hub *h, uint64_t mono_ns, int err)
+{
+    h->now_errno = err;
+    h->now_ns = err == 0 ? mono_ns : 0;
+}
+
+/* ---- connections ---- */
+
+/* hub_open_connections: see hub.h. */
+size_t hub_open_connections(const hub *h)
+{
+    size_t n = 0;
+    size_t i;
+
+    for (i = 0; i < HUB_MAX_CONNECTIONS; i++) {
+        n += h->conns[i].in_use != 0;
+    }
+    return n;
+}
+
+/* hub_connection_open: see hub.h. */
+hub_status hub_connection_open(hub *h, int fd, int *slot)
+{
+    int i;
+
+    *slot = -1;
+    for (i = 0; i < HUB_MAX_CONNECTIONS; i++) {
+        if (!h->conns[i].in_use) {
+            break;
+        }
+    }
+    if (i == HUB_MAX_CONNECTIONS) {
+        line_start(h, "conn_refused");
+        fprintf(h->log, " reason=limit open=%d limit=%d",
+                HUB_MAX_CONNECTIONS, HUB_MAX_CONNECTIONS);
+        return line_end(h);
+    }
+    memset(&h->conns[i], 0, sizeof h->conns[i]);
+    h->conns[i].in_use = 1;
+    h->conns[i].fd = fd;
+    h->conns[i].id = ++h->connections_opened;
+    wire_stream_init(&h->conns[i].stream, h->simulated);
+    *slot = i;
+    line_start(h, "conn_open");
+    fprintf(h->log, " conn=%" PRIu64 " fd=%d slot=%d open=%zu",
+            h->conns[i].id, fd, i, hub_open_connections(h));
+    return line_end(h);
+}
+
+/* sensor_taken: another open connection already sends for this sensor. */
+static int sensor_taken(const hub *h, int slot, uint8_t record_type)
+{
+    int i;
+
+    for (i = 0; i < HUB_MAX_CONNECTIONS; i++) {
+        const hub_connection *c = &h->conns[i];
+
+        if (i != slot && c->in_use && c->accepted > 0 &&
+            c->stream.record_type == record_type) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* log_rejected: one line for a rejected message on c. */
+static hub_status log_rejected(hub *h, const hub_connection *c,
+                               uint8_t sensor, const char *reason)
+{
+    line_start(h, "rejected");
+    fprintf(h->log, " conn=%" PRIu64 " sensor=%s reason=%s", c->id,
+            sensor_name(sensor), reason);
+    return line_end(h);
+}
+
+/*
+ * accept_record: number *rec, append it, and log it. Returns HUB_OK,
+ * HUB_CLOSE_CONNECTION (SENSOR_IN_USE), HUB_STORAGE_FAILED, or
+ * HUB_LOG_FAILED. A non-fatal append error is a rejected record.
+ */
+static hub_status accept_record(hub *h, int slot, storage_record *rec)
+{
+    hub_connection *c = &h->conns[slot];
+    hub_counts *n = counts_for(h, rec->record_type);
+    storage_log_result r;
+    hub_status st = HUB_OK;
+
+    n->received++;
+    if (c->accepted == 0 && sensor_taken(h, slot, rec->record_type)) {
+        n->rejected++;
+        return worse(HUB_CLOSE_CONNECTION,
+                     log_rejected(h, c, rec->record_type, "SENSOR_IN_USE"));
+    }
+    if (c->accepted == 0) {
+        line_start(h, "conn_sensor");
+        fprintf(h->log, " conn=%" PRIu64 " sensor=%s"
+                " first_source_sequence=%" PRIu32, c->id,
+                sensor_name(rec->record_type), rec->source_sequence);
+        st = line_end(h);
+    }
+
+    rec->sequence = h->writer.next_sequence;
+    r = storage_log_append(&h->writer, rec, h->now_ns);
+    if (r.status == STORAGE_LOG_OS_ERROR || r.status == STORAGE_LOG_FAILED) {
+        return storage_failed(h, "append", r);
+    }
+    if (r.status != STORAGE_LOG_OK) {
+        /* Not a disk error: the writer refused this record. */
+        char reason[48];
+
+        n->rejected++;
+        (void)snprintf(reason, sizeof reason, "STORE_%s",
+                       status_name(r.status));
+        return worse(st, log_rejected(h, c, rec->record_type, reason));
+    }
+    n->accepted++;
+    c->accepted++;
+    line_start(h, "accepted");
+    fprintf(h->log, " conn=%" PRIu64 " sensor=%s sequence=%" PRIu64
+            " source_sequence=%" PRIu32 " valid=%d buffered=%zu", c->id,
+            sensor_name(rec->record_type), rec->sequence,
+            rec->source_sequence, (rec->flags & STORAGE_FLAG_VALID) != 0,
+            h->writer.buffered_records);
+    st = worse(st, line_end(h));
+    return worse(st, after_write(h, "batch_full"));
+}
+
+/* hub_connection_data: see hub.h. */
+hub_status hub_connection_data(hub *h, int slot, const uint8_t *data,
+                               size_t len)
+{
+    hub_connection *c = &h->conns[slot];
+    hub_status st = h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+
+    if (h->storage_failed) {
+        return HUB_STORAGE_FAILED;
+    }
+    /* Every byte is used even after a text log failure, so no complete
+     * message that was read is dropped unstored. */
+    while (len > 0) {
+        storage_record rec;
+        size_t used = 0;
+        uint8_t sensor_before = c->stream.record_type;
+        wire_result w = wire_stream_next(&c->stream, data, len, &used, &rec);
+        hub_status one;
+
+        data += used;
+        len -= used;
+        if (w == WIRE_NEED_MORE) {
+            break;
+        }
+        if (w != WIRE_OK) {
+            hub_counts *n = counts_for(h, sensor_before);
+
+            n->received++;
+            n->rejected++;
+            return worse(worse(st, HUB_CLOSE_CONNECTION),
+                         log_rejected(h, c, sensor_before,
+                                      wire_result_name(w)));
+        }
+        one = accept_record(h, slot, &rec);
+        if (one == HUB_STORAGE_FAILED || one == HUB_CLOSE_CONNECTION) {
+            return worse(st, one);
+        }
+        st = worse(st, one);
+    }
+    return st;
+}
+
+/* hub_connection_end: see hub.h. */
+hub_status hub_connection_end(hub *h, int slot, hub_end_reason reason,
+                              int os_errno)
+{
+    hub_connection *c = &h->conns[slot];
+    size_t partial = wire_stream_partial_bytes(&c->stream);
+    uint8_t sensor = c->stream.record_type;
+    hub_status st;
+
+    if (partial > 0) {
+        counts_for(h, sensor)->partial++;
+    }
+    line_start(h, "conn_close");
+    fprintf(h->log, " conn=%" PRIu64 " sensor=%s reason=%s errno=%d"
+            " accepted=%" PRIu64, c->id, sensor_name(sensor),
+            hub_end_reason_name(reason), os_errno, c->accepted);
+    if (c->accepted > 0) {
+        fprintf(h->log, " last_source_sequence=%" PRIu32,
+                c->stream.last_source_sequence);
+    } else {
+        fputs(" last_source_sequence=none", h->log);
+    }
+    /* Only end-of-file proves the sender has nothing more queued. */
+    fprintf(h->log, " partial_bytes=%zu unread=%s", partial,
+            reason == HUB_END_EOF ? "none" : "unknown");
+    st = line_end(h);
+    memset(c, 0, sizeof *c);
+    c->fd = -1;
+    return st;
+}
+
+/* ---- timers ---- */
+
+/* flush_due_ns: when the batch must be flushed (UINT64_MAX: never). */
+static uint64_t flush_due_ns(const hub *h)
+{
+    if (h->storage_failed || !h->writer.is_open ||
+        h->writer.buffered_records == 0) {
+        return UINT64_MAX;
+    }
+    if (UINT64_MAX - h->writer.oldest_buffered_ns < HUB_FLUSH_AGE_NS) {
+        return UINT64_MAX;
+    }
+    return h->writer.oldest_buffered_ns + HUB_FLUSH_AGE_NS;
+}
+
+/* log_heartbeat: the status line, every HUB_HEARTBEAT_PERIOD_NS. */
+static hub_status log_heartbeat(hub *h)
+{
+    line_start(h, "heartbeat");
+    fprintf(h->log, " connections=%zu next_sequence=%" PRIu64
+            " buffered=%zu stored_through=%" PRIu64,
+            hub_open_connections(h), h->writer.next_sequence,
+            h->writer.buffered_records, h->stored_through);
+    fprintf(h->log, " light_received=%" PRIu64 " light_accepted=%" PRIu64
+            " light_rejected=%" PRIu64 " light_partial=%" PRIu64,
+            h->light.received, h->light.accepted, h->light.rejected,
+            h->light.partial);
+    fprintf(h->log, " soil_received=%" PRIu64 " soil_accepted=%" PRIu64
+            " soil_rejected=%" PRIu64 " soil_partial=%" PRIu64,
+            h->soil.received, h->soil.accepted, h->soil.rejected,
+            h->soil.partial);
+    fprintf(h->log, " unknown_received=%" PRIu64 " unknown_rejected=%"
+            PRIu64 " unknown_partial=%" PRIu64, h->unknown.received,
+            h->unknown.rejected, h->unknown.partial);
+    return line_end(h);
+}
+
+/* hub_timers: see hub.h. */
+hub_status hub_timers(hub *h)
+{
+    hub_status st = h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+
+    if (h->storage_failed) {
+        return HUB_STORAGE_FAILED;
+    }
+    if (h->now_errno != 0) {
+        return st;
+    }
+    if (h->now_ns >= flush_due_ns(h)) {
+        storage_log_result r = storage_log_flush(&h->writer);
+
+        if (r.status != STORAGE_LOG_OK) {
+            return storage_failed(h, "flush_age", r);
+        }
+        st = worse(st, after_write(h, "age"));
+    }
+    if (h->now_ns >= h->next_heartbeat_ns) {
+        st = worse(st, log_heartbeat(h));
+        h->next_heartbeat_ns += HUB_HEARTBEAT_PERIOD_NS;
+        if (h->next_heartbeat_ns <= h->now_ns) {
+            h->next_heartbeat_ns = h->now_ns + HUB_HEARTBEAT_PERIOD_NS;
+        }
+    }
+    return st;
+}
+
+/* hub_wait_ns: see hub.h. */
+uint64_t hub_wait_ns(const hub *h)
+{
+    uint64_t next = h->next_heartbeat_ns;
+    uint64_t flush = flush_due_ns(h);
+
+    if (flush < next) {
+        next = flush;
+    }
+    return next > h->now_ns ? next - h->now_ns : 0;
+}
+
+/* ---- close ---- */
+
+/* hub_close: see hub.h. */
+hub_status hub_close(hub *h)
+{
+    uint64_t buffered = h->writer.buffered_records;
+    uint64_t first = h->writer.next_sequence - buffered;
+    uint64_t last = h->writer.next_sequence - 1;
+    storage_log_result r;
+    hub_status st = h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+
+    if (h->storage_failed || !h->writer.is_open) {
+        return HUB_STORAGE_FAILED;
+    }
+    r = storage_log_close(&h->writer);
+    if (r.status == STORAGE_LOG_OS_ERROR &&
+        r.stage == STORAGE_LOG_STAGE_CLOSE_FILE) {
+        /* The flush and sync succeeded (the writer's batch is empty);
+         * only close() failed, so nothing is unsaved. */
+        if (buffered > 0) {
+            (void)log_synced(h, first, last, "close");
+        }
+        return storage_failed(h, "close", r);
+    }
+    if (r.status != STORAGE_LOG_OK) {
+        return storage_failed(h, "close", r);
+    }
+    if (buffered > 0) {
+        st = worse(st, log_synced(h, first, last, "close"));
+    }
+    line_start(h, "store_close");
+    fputs(" result=OK", h->log);
+    if (buffered > 0) {
+        fprintf(h->log, " first_sequence=%" PRIu64 " last_sequence=%"
+                PRIu64, first, last);
+    } else {
+        fputs(" first_sequence=none last_sequence=none", h->log);
+    }
+    fprintf(h->log, " records=%" PRIu64 " stored_through=%" PRIu64,
+            buffered, h->stored_through);
+    return worse(st, line_end(h));
+}
