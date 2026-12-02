@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <stdarg.h>
 #include <string.h>
 
 /* ---- names ---- */
@@ -70,6 +71,7 @@ const char *hub_status_name(hub_status s)
     case HUB_CLOSE_CONNECTION: return "CLOSE_CONNECTION";
     case HUB_STORAGE_FAILED: return "STORAGE_FAILED";
     case HUB_LOG_FAILED: return "LOG_FAILED";
+    case HUB_PROCESS_FAILED: return "PROCESS_FAILED";
     }
     return "UNKNOWN";
 }
@@ -122,6 +124,18 @@ static hub_status line_end(hub *h)
         h->log_failed = 1;
     }
     return h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+}
+
+/* hub_logf: see hub.h. */
+hub_status hub_logf(hub *h, const char *event, const char *fields, ...)
+{
+    va_list ap;
+
+    line_start(h, event);
+    va_start(ap, fields);
+    vfprintf(h->log, fields, ap);
+    va_end(ap);
+    return line_end(h);
 }
 
 /* worse: the more serious of two statuses (fatal beats the rest). */

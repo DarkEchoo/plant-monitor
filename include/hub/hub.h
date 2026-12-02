@@ -59,7 +59,9 @@ typedef enum {
     HUB_OK = 0,
     HUB_CLOSE_CONNECTION,   /* this connection broke a rule: close it */
     HUB_STORAGE_FAILED,     /* fatal; logged with the unsaved range */
-    HUB_LOG_FAILED          /* fatal; the text log cannot be written */
+    HUB_LOG_FAILED,         /* fatal; the text log cannot be written */
+    HUB_PROCESS_FAILED      /* fatal, from the caller: socket, clock or
+                               wait failure (logged by the caller) */
 } hub_status;
 
 /* How a connection ended, for its conn_close line. */
@@ -179,6 +181,14 @@ uint64_t hub_wait_ns(const hub *h);
  * (also when storage had failed earlier) or HUB_LOG_FAILED.
  */
 hub_status hub_close(hub *h);
+
+/*
+ * hub_logf: one text log line, "LIVE|SIMULATED proc=hub event=<event>
+ * mono_ns=<time>", then the printf-style fields (each starting with a
+ * space). Usable before hub_open once h->log, h->simulated and the time
+ * (hub_set_time) are set, for the caller's own events.
+ */
+hub_status hub_logf(hub *h, const char *event, const char *fields, ...);
 
 /* hub_open_connections: how many slots are in use. */
 size_t hub_open_connections(const hub *h);
