@@ -46,13 +46,48 @@ Heartbeats (proposed, to be confirmed by both partners):
 * Heartbeats keep running during retry backoff. The backoff is a timed wait inside the same 10-second wake loop, never one long blocking sleep, so a failing sensor never makes the process look hung, however long the sensor stays down. Proposed retry rules, already used by `capture_run` (to be confirmed by both partners): retry waits are capped at 8 sampling intervals. `bh1750_init` or `soil_init` runs again after it fails, after a failed I2C transfer during a measurement, or after 3 rejected readings in a row.
 * A process that crashes or goes silent is restarted.
 
+### Heartbeat messages
+
+Proposed format (Jesse first-authors the supervisor, so this must be agreed before it is implemented). Each heartbeat is one fixed 16-byte binary message, written in little-endian order with one `write()`. Because 16 bytes is far below `PIPE_BUF`, a write from the one child on that pipe is atomic.
+
+| Bytes | Field | Contents |
+| ----- | ----- | -------- |
+| 0-3 | Magic | The ASCII bytes `PMHB` |
+| 4 | Version | Heartbeat-format version, currently 1. Any change to the layout or meanings gets a new version |
+| 5 | Process | 1 = light capture, 2 = soil capture, 3 = hub |
+| 6 | State | 0 = `OK`, 1 = `DEGRADED` |
+| 7 | Reserved | 0 |
+| 8-15 | Monotonic time | The child's `CLOCK_MONOTONIC` in nanoseconds when it sent the heartbeat, or 0 if the clock read failed (0 means missing, as in wire v1) |
+
+* **Supervisor checks:** it reads each pipe into a 16-byte buffer per child and checks a message only once all 16 bytes have arrived. A message is valid if the magic, version, process (matching the child started on that pipe), state, and reserved byte are all correct. Only a valid heartbeat resets the 30-second hang timer. The supervisor uses its own receive time for hang detection, never the time in the message.
+* **Malformed heartbeat:** logged with the reason and counted. It does not reset the hang timer, so a child that sends only malformed heartbeats is treated as hung after 30 seconds.
+* **Partial heartbeat:** a partial message at end-of-file is discarded, logged, and counted. End-of-file on the pipe is otherwise handled as the child exiting, using `waitpid`.
+* **Child side:** the pipe's write end is non-blocking. If the write fails with `EAGAIN`, the child logs it and skips that heartbeat. If it fails with `EPIPE` (the supervisor is gone), the child logs the error and exits with a nonzero status. Every heartbeat is also written to the child's text log.
+
 TODO: Decide how the optional LAN interface reads from the hub.
 
 ## Hub and IPC
 
 Proposed plan (to be confirmed by both partners before coding). None of this is built yet.
 
-The goal is one working path from both sensors, through one hub, into one shared log. Some readings may be lost during a failure. The system does not try to prevent every loss, but it must show when readings are missing and never invent them.
+The goal is one working path from both sensors, through one hub, into one shared log. Some readings may be lost during a failure. The system does not try to prevent every loss. It counts readings at each processing stage below, reports the gaps it can detect, marks the rest as possible or unknown losses (see "Loss classes"), and never invents readings. It cannot always show exactly which readings are missing or how many.
+
+### Processing stages
+
+Each reading passes through these stages. Counts and logs use these names.
+
+| Stage | Meaning |
+| ----- | ------- |
+| Sampled | A capture attempt finished and got a source sequence number, whether the sensor read succeeded or not |
+| Socket-accepted | `send()` returned 48. The kernel queued the bytes, and nothing more is known |
+| Dropped | Never socket-accepted. Capture logs the source sequence number and the reason |
+| Received | The hub has read all 48 bytes of the message |
+| Accepted / rejected | The message passed or failed the checks in "Message contract (wire v1)" |
+| Appended | The record is in the log writer's memory buffer |
+| Written, not synchronized | `write()` returned, but no successful `fdatasync` covers the record yet. This includes records whose sync failed (`storage_log_flush` keeps them counted as buffered after a failed sync) |
+| Stored | A successful `fdatasync` covers the record |
+
+Only stored records are claimed to survive a crash or power loss.
 
 ### What we reuse
 
@@ -67,8 +102,27 @@ The temporary `--store-dir` mode (one log per sensor) stays until the hub works 
 
 * The hub listens on a Unix-domain socket, and each capture process connects to it. All sockets are non-blocking, so neither side can get stuck waiting for the other.
 * We use `SOCK_STREAM`. It does not keep messages separate, but every message is exactly 48 bytes, so the hub collects 48 bytes per connection before decoding one. `SOCK_SEQPACKET` would keep messages separate, but macOS does not support it for Unix-domain sockets, so we could not run those tests on a Mac.
-* Each message is one encoded light or soil record with its sequence number set to 0. The capture process fills in everything else, including both timestamps and the source sequence number. Failed sensor readings are sent too, as invalid records.
-* The socket carries only readings. Supervisor heartbeats use the pipes described above.
+* Each message is one encoded light or soil record with its sequence number set to 0. The capture process fills in everything else, including both timestamps and the source sequence number. Failed sensor readings are sent too, as invalid records. The exact rules are in "Message contract (wire v1)".
+* The socket carries only readings. Supervisor heartbeats use the pipes described in "Heartbeat messages".
+* Capture does not change `SO_SNDBUF` by default. When it connects, it logs the actual value from `getsockopt`, and, if a test requests a size, the requested value too. Socket capacity is reported only as a measurement with its platform, message size, and test conditions. One measurement so far, on Jesse's Ubuntu desktop (x86-64, Linux 7.0, **not the Pi**): a never-read `AF_UNIX` stream socket accepted 278 sends of 48 bytes with the default 212,992-byte buffer, and 6 sends when 1 byte was requested (the kernel used 4,608). This describes only the socket queue. It is not a limit on lost readings, because readings can also be lost in hub memory or before they are stored (see "Where readings wait"). It must be measured again on the Pi.
+
+### Message contract (wire v1)
+
+One shared module encodes and checks messages for both the capture sink and the hub. Michael first-authors it and Jesse reviews it and writes the sender-side tests.
+
+**Version policy.** Wire v1 is storage record v1 with sequence number 0, plus the rules below. Any change to the layout, to a flag's meaning, or to these rules gets a new version number. The hub logs and rejects every version other than 1.
+
+A message is accepted only if all of these hold:
+
+* **Header:** the magic value, version 1, and CRC are correct.
+* **Type:** light or soil. START records from senders are rejected.
+* **Sequence numbers:** the hub sequence number is 0. The source sequence number is at least 1, and increases within a connection.
+* **Flags:** only bits 0-3 are used. `SIMULATED` matches the hub's mode. `CLOCK_UNTRUSTED` may be either value.
+* **Stages:** a valid record has failure stage, I2C status, and errno all 0. An invalid record has a nonzero failure stage from its own sensor's stage list (`bh1750_stage` 1-7 for light, `soil_stage` 1-11 for soil) and an I2C status that is a defined `i2c_status` value (0-4).
+* **Sensor values:** a valid soil reading is at most 4095 counts (`SOIL_CAPACITANCE_MAX_VALID_COUNTS`). A valid light reading is at most the driver's maximum, `bh1750_raw_to_mlx(65535)`, which is 54,612,500 millilux. An invalid light reading has value 0. An invalid soil reading carries the rejected value only for `SOIL_STAGE_HW_ID` or `SOIL_STAGE_RANGE`, and 0 for every other stage.
+* **Timestamps:** 0 is reserved to mean "missing" in wire v1, for both clocks. `TIME_UNAVAILABLE` set means at least one timestamp is 0. `TIME_UNAVAILABLE` clear with either timestamp 0 is rejected. Because one flag covers both clocks, a reader tells which clock is missing by which timestamp is 0. Documented limitation: a real clock reading of exactly 0 would be reported as missing, never invented. This needs one producer change before the module is used: `stored_time` in `capture_record.c` must treat `ns <= 0` as missing (today it stores a real 0 without the flag), for sensor readings and START records alike. Separate "wall clock unavailable" and "monotonic clock unavailable" flags in reserved bits 4-5 were considered and left for a possible v2.
+
+**Malformed messages.** The hub logs the reason, counts it, never stores it, and closes only that connection, because a byte stream cannot be realigned after a bad message. A partial message at end-of-file is discarded and counted.
 
 ### Capture behavior
 
@@ -76,43 +130,73 @@ The temporary `--store-dir` mode (one log per sensor) stays until the hub works 
 * If the connection has closed and none of the reading was sent, capture reconnects and tries that reading once more.
 * If the reading still cannot be sent, or the socket is full, capture drops it, logs its source sequence number and the error, and keeps running. It tries to connect again at the next reading if needed. There is no queue of unsent readings.
 * If only part of a reading was sent, capture closes the connection and counts the reading as dropped. The hub discards the incomplete message. A partly or fully sent reading is never sent again, so reconnecting cannot create duplicates.
-* There are no acknowledgements. A successful send does not prove that the reading was saved.
+* There are no acknowledgements. A successful send only means the reading was socket-accepted. It does not prove that the hub received or stored it.
 * Source sequence numbers start at 1 each time a capture process starts, and keep counting when it reconnects. A dropped reading still uses its number, so the loss can leave a gap.
 
 ### Hub behavior
 
 * **One writer:** only the hub writes the shared log. It checks each message, gives it the next sequence number (`writer.next_sequence`), and appends it. Sequence numbers show the order in which the hub accepted readings, while the timestamps show when they were taken.
-* **Message checks:** the hub checks the magic value, version, and CRC, and that:
-  * the type is light or soil
-  * only known flags are set
-  * the sequence number is 0
-  * the source sequence number is at least 1
-  * a valid record has no error details
-  * the live or simulated label matches the hub's mode
+* **Message checks:** the hub accepts only messages that follow "Message contract (wire v1)".
 * **Connections:** the hub allows up to 8 open connections. It accepts, logs, and immediately closes any extra ones. If `accept` fails because no file descriptors are available, the hub logs the error and stops watching for new connections until the next heartbeat. The first valid message sets a connection's sensor. Later messages must be from the same sensor, and their source sequence numbers must increase. Only one open connection can send for each sensor. The hub logs each new sensor connection and its first source sequence number. It reads existing connections, including any final data before a disconnect, before accepting new ones.
 * **Bad messages:** the hub logs the problem and closes only that connection. The other sensor keeps working.
 * **Data folder:** one existing, private folder holds the log, the socket, and a lock file. The hub takes a non-blocking `flock` before it removes an old socket or opens the log, so a second hub cannot use the same folder. If the lock is already taken, the new hub logs an error and exits. The lock stays open with close-on-exec, and the kernel releases it if the hub crashes. The lock file is never deleted. The hub removes the old path only if it is a socket. Both the hub and capture refuse a socket path that does not fit in `sun_path`, including its ending zero byte.
 * **Live and simulated data:** each uses its own folder. After taking the lock, the hub refuses to start if the folder has logs of the other type. It checks this before recovery, or anything else, changes the log files or socket.
 * **Startup:** the hub writes and flushes a START record before it accepts readings. Until recovery is built, each run needs a new data folder, because the writer refuses an old log.
 * **Timing:** the event loop wakes for socket activity, a 10-second heartbeat, and log flushes, even when no readings arrive. The first heartbeat is logged at startup. When the oldest unsaved record (`oldest_buffered_ns`) is 59 seconds old, the hub calls `storage_log_flush`, to leave some room before the 60-second deadline. It does not use `storage_log_flush_if_due` for this, because that call does nothing before 60 seconds. A slow disk write can still go past the deadline.
-* **Shutdown:** on SIGTERM or SIGINT, the hub stops accepting connections, reads a limited amount of data that has already arrived, flushes and closes the log, removes the socket, and then releases the lock. The hub blocks SIGTERM and SIGINT before it first checks the stop flag. It waits with `pselect`, which unblocks them only during the wait, so a stop signal cannot be missed just before it waits. `pselect` also works on macOS. Every descriptor it watches must be below `FD_SETSIZE`. A clean stop exits with status 0.
+* **Shutdown:** see "Planned shutdown" below. The hub blocks SIGTERM and SIGINT before it first checks the stop flag. It waits with `pselect`, which unblocks them only during the wait, so a stop signal cannot be missed just before it waits. `pselect` also works on macOS. Every descriptor it watches must be below `FD_SETSIZE`.
 * **Storage failure:** after a write or sync failure, the hub logs the error and the range of sequence numbers that may not be saved: `next_sequence - buffered_records` through `next_sequence - 1`. This includes the newest record if its append filled the batch and the flush failed. The hub closes the log, then exits with a nonzero status. It does not retry on the same open log. Recovery must run before that log is used again. Any other append error is logged as a rejected record.
 * **Stuck hub:** if the hub is stuck but its socket is still open, sends can keep working until the socket is full, and unread messages are lost when the hub is stopped. Until the supervisor exists, this may go unnoticed until the socket is full.
 
 Every system-call error is checked and logged. All output and logs are labeled `LIVE` or `SIMULATED`.
 
+### Where readings wait
+
+After a reading is socket-accepted, it can wait in four places before it is stored. None of them survives every failure:
+
+| Place | Size | Hub hangs | Hub crashes or is killed | Power loss |
+| ----- | ---- | --------- | ------------------------ | ---------- |
+| Kernel socket queue | Up to `SO_SNDBUF` and the receiver's buffer; measured, not assumed (see "Socket and messages") | Fills up, then capture drops new readings with `EAGAIN` | Lost | Lost |
+| Hub partial-message buffer | Under 48 bytes per connection | Kept in memory | Lost | Lost |
+| Writer batch (appended) | Up to 32 records, or about 60 seconds | Kept in memory, not stored | Lost | Lost |
+| Written, not synchronized | Normally empty; holds a batch after a failed sync | Not stored | May or may not reach the disk | May or may not reach the disk |
+
+Readings lost from these places are **unknown** losses unless a later check finds them (see "Loss classes"). The socket measurement limits only the first row, so it is not a limit on lost readings.
+
+### Planned shutdown
+
+1. The supervisor (or the test script, before the supervisor exists) stops both capture processes first and waits for them to exit.
+2. The hub gets SIGTERM. It closes its listening socket, so it accepts no new connections.
+3. **Drain:** the hub reads each open connection until end-of-file or `EAGAIN`, for at most 2 seconds in total (proposed). Each complete message is checked and appended as usual. A partial message at end-of-file is discarded and counted.
+4. If the 2-second limit is reached, the hub stops reading. For each connection still open, it logs the sensor and the last received source sequence number, and logs that any later readings on that connection are **unknown**, not zero.
+5. The hub flushes and synchronizes the log, and logs the stored sequence range.
+6. It closes the log, removes the socket, releases the lock, and exits with status 0.
+
+If the final write or sync fails, the hub logs the error and the range that may not be saved (as in "Storage failure"), still removes the socket and releases the lock, and exits with a nonzero status.
+
+The supervisor waits 10 seconds (proposed) after SIGTERM before it sends SIGKILL to the hub. A SIGKILL loses everything in the kernel socket queue, the partial-message buffers, and the writer batch, and leaves anything written but not synchronized uncertain. The hub cannot log at that point, so the supervisor logs the SIGKILL, and the report treats everything after the hub's last logged stored range as unknown.
+
 ### Text logs and stopping
 
 * **Where logs go:** during the 48-hour test, each program writes its text log directly to a file, not through an SSH terminal or pipe. The test is started so that an SSH disconnect does not stop any process.
 * **Failed log writes:** capture and the hub both ignore SIGPIPE. If either one cannot write its text log, it reports the error on stderr if possible, cleans up, and exits with a nonzero status. The hub still tries to flush and close the storage log first. `plant-capture` already stops on a failed log write. A failed socket send is different: capture logs the dropped reading and keeps running.
-* **Times:** every event and status line from capture, the hub, the supervisor, and the test recorder has a `CLOCK_MONOTONIC` time in nanoseconds. If the clock read fails, the line has the error instead. Capture's current heartbeat line has only its scheduled time, and its exit line has no time, so both need a small update. Each program logs the boot ID when it starts, or the error if it cannot be read. After each successful sync, the hub logs the range of sequence numbers that were saved.
+* **Times:** every event and status line from capture, the hub, the supervisor, and the test recorder has a `CLOCK_MONOTONIC` time in nanoseconds. If the clock read fails, the line has the error instead. Capture's current heartbeat line has only its scheduled time, and its exit line has no time, so both need a small update. Jesse makes this change: `capture_log_heartbeat` and `capture_log_exit` take a time or a clock error from every caller, and a failed clock read is printed as missing, never as a made-up value. It touches `capture_store.c` and `capture_main.c`, so Michael reviews it. Each program logs the boot ID when it starts, or the error if it cannot be read. After each successful sync, the hub logs the range of sequence numbers that were saved.
 * **Stopping capture:** because `capture_run` stays the same, a stop can take up to one tick (10 seconds at the proposed rate), plus any work in progress. At that rate, a planned stop waits 15 seconds before using SIGKILL. If work takes longer, capture can still be killed before it finishes cleanly.
 
 ### Finding missing readings
 
+### Loss classes
+
+Losses are reported in three separate classes, and their counts are never added together:
+
+* **Detected gaps:** a skipped source sequence number within one capture run (one capture process from start to exit).
+* **Possible gaps:** a capture restart, a hub restart, a START record, or a reconnect the logs cannot explain. The size may be zero or more.
+* **Unknown losses:** readings that may exist but cannot be checked: at the end of a run, still in flight in one of the places in "Where readings wait", or not yet synchronized. Unknown losses are never reported as zero.
+
+The final report gives the sampled, socket-accepted, dropped, received, accepted, rejected, and stored counts separately for each sensor, plus the three loss classes. Losing readings while the hub is down is accepted, as long as it is counted and documented.
+
 The hub's sequence numbers alone cannot show that a reading was lost. A reading can be lost before it gets one, and after a crash, recovery can reuse the numbers of unsaved records. We check each sensor separately, using two other fields that are already in every reading:
 
-1. **Source sequence number.** If it skips ahead (for example, from 5 to 8), readings 6 and 7 may be missing. If it repeats or goes down on a new connection, the capture process restarted. If the new run's first saved number is above 1, its earlier readings are missing. Numbers alone cannot always separate a restart from a gap, so the hub logs a jump between connections as a possible gap. After a hub restart, the first number it receives from each sensor only sets a starting point.
+1. **Source sequence number.** If it skips ahead within one capture run (for example, from 5 to 8), readings 6 and 7 are a detected gap. If it repeats or goes down on a new connection, the capture process restarted. If the new run's first saved number is above 1, its earlier readings are missing. Numbers alone cannot always separate a restart from a gap, so the hub logs a jump between connections as a possible gap. After a hub restart, the first number it receives from each sensor only sets a starting point.
 2. **Time between readings.** The final report uses the monotonic timestamps to find gaps longer than 1.5 times the expected interval (15 seconds for light and 90 seconds for soil at the proposed rates). This also finds readings that were never taken because of retry backoff, delays, or downtime. The report estimates how many readings are missing from the length of the gap.
 
 **Capture restarts:** every known capture restart is a possible gap of unknown size, even if the new run starts at 1 and the time gap is short. If the report cannot tell whether a new connection was a reconnect or a restart, it also marks a possible gap, even when the source sequence numbers are consecutive. The report uses the hub's connection log and the capture logs, because the stored records do not show connections.
@@ -121,13 +205,13 @@ The two checks can find the same gap, so their counts are not added together. A 
 
 An invalid reading that was saved is a failed sensor reading, not a missing one. A START record always marks a possible gap. Monotonic times from different boots are never compared. If a timestamp is missing, or the report cannot tell whether two readings are from the same boot, the size of the gap is reported as unknown.
 
-**Limits:** the saved records cannot always show the exact cause or number of missing readings. Even one capture restart can hide a lost reading. For example, reading 100 is saved, reading 101 is lost, and the new run saves reading 1 only 11 seconds after reading 100. The restart is marked as a possible gap, but that does not prove a reading was lost. Capture logs and supervisor restart logs can help explain these cases, but the most recent lines can also be lost in a power failure. The report does not claim zero loss when the evidence is incomplete.
+**Limits:** the saved records cannot always show the exact cause or number of missing readings. Even one capture restart can hide a lost reading. For example, reading 100 is saved, reading 101 is lost, and the new run saves reading 1 only 11 seconds after reading 100. The restart is marked as a possible gap, but that does not prove a reading was lost. Capture logs and supervisor restart logs can help explain these cases, but the most recent lines can also be lost in a power failure. The report does not claim zero loss when the evidence is incomplete: such cases are possible gaps or unknown losses.
 
 ### Build and test order
 
 Each step is a small change with tests first, a fresh-context review, and a partner review:
 
-1. Message encoding and checks, including split, combined, incomplete, and invalid messages.
+1. Message encoding and checks for every rule in "Message contract (wire v1)", including split, combined, incomplete, and invalid messages, and the `stored_time` change for 0 timestamps.
 2. The hub: two senders, shared numbering, flushes when no readings arrive, one bad sender, final data before a disconnect, storage errors, a failed text log write, the connection limit, a stop signal just before the wait, a second hub, mixed live and simulated logs, and cleanup.
 3. The capture sink and `--hub-socket`: no hub, reconnecting, a full socket, partial sends, a failed text log write, and a path that is too long. These tests use a fake listener. Restarting the real hub on the same path is tested after recovery is built.
 4. A live test on the Raspberry Pi with both sensors and one log. Restart one capture process while the other keeps running, and check the log with `storage-dump`.
@@ -135,7 +219,7 @@ Each step is a small change with tests first, a fresh-context review, and a part
 
 Portable code can be tested quickly on a Mac, but a step is done only after `make`, `make test`, `make asan`, and `make memcheck` pass on the Raspberry Pi. Before a commit, the code is copied over SSH to a new folder under the Pi's home folder for these checks. The Pi's `/tmp` is stored in memory, so it is not used for storage tests. Automated tests use simulated data and never open a real I2C device.
 
-**Proposed ownership:** Michael writes the hub, Jesse writes the capture sink, and both share the message format and review all of it.
+**Ownership (agreed):** Michael writes the hub and first-authors the shared message module. Jesse reviews it and writes the sender-side tests. Jesse writes the capture sink and first-authors the C supervisor, and Michael reviews it. Both review all of it.
 
 ## Mechanism mapping
 
@@ -218,7 +302,7 @@ At about 10,000 records per day, this is roughly 0.46 MiB per day and 14 MiB for
 
 The hub buffers records in memory and writes them at least every 60 seconds, or sooner when the buffer reaches 32 records. After each batch it calls `fdatasync`, so synced data survives a crash or power loss. It also flushes before a clean shutdown and before switching to a new file, and it syncs the log directory after creating or deleting a file.
 
-The device requires continuous external power and has no built-in battery. A sudden power loss can still lose up to about 60 seconds of readings that were not synced yet. The analysis treats that time as unknown instead of pretending readings existed.
+The device requires continuous external power and has no built-in battery. A sudden power loss can still lose up to about 60 seconds of readings in the writer batch, plus anything in the other places listed in "Where readings wait". The analysis treats that time as unknown instead of pretending readings existed.
 
 ### Recovery
 
@@ -260,7 +344,7 @@ The system will be calibrated for one specific plant and location. Because the B
 
 The evaluation will include:
 
-* Sample-to-storage latency under normal and high CPU load
+* Sample-to-storage latency under normal and high CPU load (defined below)
 * CPU usage and memory usage for each process
 * Missing or duplicated readings, using source sequence numbers and timestamps
 * Sensor-process restart time after a process is killed
@@ -273,11 +357,19 @@ The evaluation will include:
 
 TODO(team): Set numerical targets and document the method used for each measurement.
 
+### Sample-to-storage latency
+
+Proposed definition, to be agreed before any measurement. For one record, latency is the hub's `CLOCK_MONOTONIC` time right after the successful `fdatasync` that covers it, minus the record's monotonic timestamp (taken by capture right after the measurement attempt completed). "Storage" means the stored stage in "Processing stages", not appended or written. After each successful sync, the hub logs the stored sequence range with that monotonic time, so the report can join it with `storage-dump` output.
+
+* Both times must come from the same boot. Capture and the hub each log the boot ID at startup, and a record is measured only when both boot IDs match. `CLOCK_MONOTONIC` is shared by all processes in one boot, so the two values can be compared.
+* A record with a missing (0) monotonic timestamp, or one that is never stored, gets no latency. It is counted and reported separately, never as 0.
+* Batching alone allows up to about 60 seconds of latency (the hub flushes when the oldest buffered record is 59 seconds old, plus write and sync time), so the expected values are dominated by the batch policy, not by IPC.
+
 ### 48-hour test records
 
 Proposed plan (to be confirmed by both partners). At the proposed rates, the planned totals for 48 hours are 17,280 light and 2,880 soil readings. Retry backoff, delays, and restarts can change how many are attempted, so a difference from these totals does not always mean readings were lost.
 
-* **Readings:** every 60 seconds and at a clean shutdown, the hub logs these values for each sensor: accepted, valid, and invalid readings, possible missing readings, the last source sequence number, and the time since the last reading. It also logs the total number of rejected messages, and how many records have been synced or are still waiting. Each capture process logs its sent and dropped totals at the same times. These counters reset when a process restarts, so the final saved totals come from the stored records. A record counts as synced only after `fdatasync` succeeds.
+* **Readings:** every 60 seconds and at a clean shutdown, the hub logs these values for each sensor, using the names in "Processing stages": received, accepted, rejected, valid, and invalid readings, detected and possible gaps, the last source sequence number, and the time since the last reading. It also logs how many records are appended, written but not synchronized, and stored. Each capture process logs its sampled, socket-accepted, and dropped totals at the same times. These counters reset when a process restarts, so the final saved totals come from the stored records. A record counts as synced only after `fdatasync` succeeds.
 * **Processes and memory:** every 60 seconds, a small test recorder looks for both capture processes, the hub, and the supervisor. For each one, it logs the PID, start time, state, current memory (`VmRSS`), peak memory (`VmHWM`), CPU time, and number of open files. It reports missing, duplicate, or leftover processes. The PID and start time together identify a process, because PIDs can be reused. Peak memory resets when a process restarts. If a value cannot be read, the recorder logs an error, never 0.
 * **Restarts:** the supervisor logs every process start, exit status or signal, restart, and missed heartbeat. The recorder could miss a quick restart between checks. Because the recorder runs separately, it can still report that the supervisor has stopped.
 * **Final report:** for each sensor, it shows the planned total, the attempts recorded by capture, and the saved valid and invalid readings. It counts attempts from capture's sample lines, because the counters reset. If any of those lines are missing, the attempt count is unknown. It lists missing and unknown periods, including at the start and end of the test. It checks all log files together, because `storage-dump` checks only one file at a time. It also reports any gaps in the recorder's own checks. The test saves both clocks (`CLOCK_REALTIME` and `CLOCK_MONOTONIC`) and the boot ID at its start and end. If the Pi reboots, the test is not counted as 48 hours of uninterrupted running.
