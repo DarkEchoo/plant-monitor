@@ -203,6 +203,13 @@ static int read_ns(const capture_env *env, capture_clock clock,
     return 0;
 }
 
+/* capture_read_clock_ns: see capture.h; the same checks as read_ns. */
+int capture_read_clock_ns(const capture_env *env, capture_clock clock,
+                          int64_t *out_ns)
+{
+    return read_ns(env, clock, out_ns);
+}
+
 /* deadline_of: anchor + tick * period, or ERANGE if it would overflow. */
 static int deadline_of(const run_state *st, uint64_t tick, int64_t *out_ns)
 {

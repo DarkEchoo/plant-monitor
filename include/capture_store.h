@@ -32,7 +32,9 @@
  * oldest record would be within CAPTURE_STORE_FLUSH_MARGIN_NS of
  * STORAGE_LOG_FLUSH_INTERVAL_NS by the next heartbeat. The margin absorbs
  * attempt time and late wake-ups; checking after each append covers ticks
- * of 60 s or longer, where a record is flushed at once. Every storage
+ * of 60 s or longer, where a record is flushed at once. The heartbeat
+ * flush check uses a clock read taken after the heartbeat line is
+ * written, not the time printed in that line. Every storage
  * failure is logged with its operation, status, stage and errno, and
  * returned as an errno, which makes capture_run stop with
  * CAPTURE_EXIT_SINK_FAILED (a writer failure is sticky by design).
@@ -48,7 +50,8 @@ const char *capture_store_file_name(capture_sensor sensor, int simulated);
 
 typedef struct {
     FILE *log;                  /* the text log */
-    const capture_env *env;     /* clocks and trust, for START and flush */
+    const capture_env *env;     /* clocks and trust: START, flush and
+                                   heartbeat line times */
     capture_sensor sensor;
     int simulated;
     int64_t tick_period_ns;

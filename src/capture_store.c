@@ -309,15 +309,26 @@ int capture_store_emit_sample(void *ctx, const capture_sample *sample)
     return flush_ahead(st, now_ns, "flush_if_due");
 }
 
-/* capture_store_emit_heartbeat: log the heartbeat, then flush ahead. */
+/*
+ * capture_store_emit_heartbeat: log the heartbeat with a monotonic time
+ * read for the line (or mono_ns=none and the errno; never fatal), then,
+ * if records are buffered, read the clock again AFTER the write, as
+ * before this change, so time spent writing the line counts toward the
+ * flush deadline. That second read is required: its failure stays a fatal
+ * flush_clock error.
+ */
 int capture_store_emit_heartbeat(void *ctx,
                                  const capture_heartbeat *heartbeat)
 {
     capture_store *st = ctx;
+    int64_t line_ns = 0;
     int64_t now_ns;
+    int line_clock_err;
     int err;
 
-    err = capture_log_heartbeat(st->log, heartbeat);
+    line_clock_err = read_ns(st->env, CAPTURE_CLOCK_MONOTONIC, &line_ns);
+    err = capture_log_heartbeat(st->log, heartbeat, line_ns,
+                                line_clock_err);
     if (err != 0) {
         return err;
     }

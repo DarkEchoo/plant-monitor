@@ -270,6 +270,16 @@ void capture_config_proposed(capture_config *cfg, capture_sensor sensor,
 capture_exit capture_run(const capture_config *cfg, const capture_env *env,
                          const capture_sink *sink, capture_outcome *out);
 
+/*
+ * capture_read_clock_ns: read one clock through env->read_clock, in
+ * nanoseconds, with the same checks capture_run uses. Returns 0, the
+ * read's errno, EINVAL for a tv_nsec out of range, or ERANGE for a
+ * negative or too large value; *out_ns is written only on 0. For callers
+ * outside capture_run, such as the exit line's time.
+ */
+int capture_read_clock_ns(const capture_env *env, capture_clock clock,
+                          int64_t *out_ns);
+
 /* Stable text for logs, e.g. "DEGRADED". */
 const char *capture_state_name(capture_state state);
 const char *capture_exit_name(capture_exit exit);
