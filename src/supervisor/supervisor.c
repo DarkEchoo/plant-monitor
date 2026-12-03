@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "supervisor/supervisor.h"
+#include "ipc/heartbeat.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -13,9 +14,14 @@
 #define OPT_SIMULATED "--simulated"
 #define OPT_HELP "--help"
 #define CHILD_SEPARATOR "--"
-#define LAST_SUFFIX ":last"
-#define ONCE_SUFFIX ":once"
-#define SUFFIX_LEN 5            /* both suffixes */
+#define LAST_TOKEN "last"
+#define ONCE_TOKEN "once"
+#define HB_TOKEN "hb="
+#define HB_OPTION "--heartbeat-fd"
+
+/* The arguments appended for a ":hb" child (execv takes char *). */
+static char g_hb_option[] = HB_OPTION;
+static char g_hb_fd[] = "3";
 
 /* supervisor_default_timing: see supervisor.h. */
 void supervisor_default_timing(supervisor_timing *t)
@@ -26,6 +32,8 @@ void supervisor_default_timing(supervisor_timing *t)
     t->heartbeat_ns = SUPERVISOR_HEARTBEAT_NS;
     t->stop_first_ns = SUPERVISOR_STOP_FIRST_NS;
     t->stop_last_ns = SUPERVISOR_STOP_LAST_NS;
+    t->hb_first_ns = SUPERVISOR_HB_FIRST_NS;
+    t->hb_timeout_ns = SUPERVISOR_HB_TIMEOUT_NS;
 }
 
 /* name_ok: 1 if name (len characters) is a usable child name. */
@@ -47,14 +55,51 @@ static int name_ok(const char *name, size_t len)
     return 1;
 }
 
-/* parse_child: read "NAME[:last] PROGRAM [ARG...]" from argv[*i]
- * up to the next "--" or the end. 0 or -1 (reason written to err). */
+/*
+ * parse_suffixes: the ":last", ":once" and ":hb=ROLE" tokens after the
+ * name, each at most once, in any order, into c. tokens points just past
+ * the name (at ':' or the end). 0, or -1 for an empty, unknown or
+ * repeated token.
+ */
+static int parse_suffixes(const char *tokens, supervisor_child_spec *c)
+{
+    while (*tokens == ':') {
+        const char *tok = tokens + 1;
+        const char *end = strchr(tok, ':');
+        size_t len = end != NULL ? (size_t)(end - tok) : strlen(tok);
+
+        if (len == strlen(LAST_TOKEN) &&
+            memcmp(tok, LAST_TOKEN, len) == 0 && !c->stop_last) {
+            c->stop_last = 1;
+        } else if (len == strlen(ONCE_TOKEN) &&
+                   memcmp(tok, ONCE_TOKEN, len) == 0 && !c->restart_once) {
+            c->restart_once = 1;
+        } else if (len > strlen(HB_TOKEN) &&
+                   memcmp(tok, HB_TOKEN, strlen(HB_TOKEN)) == 0 &&
+                   c->heartbeat_process == 0) {
+            c->heartbeat_process = heartbeat_process_from_name(
+                tok + strlen(HB_TOKEN), len - strlen(HB_TOKEN));
+            if (c->heartbeat_process == 0) {
+                return -1;
+            }
+        } else {
+            return -1;
+        }
+        tokens = tok + len;
+    }
+    return 0;
+}
+
+/* parse_child: read "NAME[:last][:once][:hb=ROLE] PROGRAM [ARG...]" from
+ * argv[*i] up to the next "--" or the end. 0 or -1 (reason written to
+ * err). */
 static int parse_child(int argc, char **argv, int *i,
                        supervisor_options *opt, FILE *err)
 {
     supervisor_child_spec *c;
     const char *word;
     size_t len;
+    int max_args;
     int k;
 
     if (*i + 1 >= argc || strcmp(argv[*i], CHILD_SEPARATOR) == 0 ||
@@ -70,25 +115,11 @@ static int parse_child(int argc, char **argv, int *i,
     memset(c, 0, sizeof *c);
 
     word = argv[*i];
-    len = strlen(word);
-    /* Each suffix at most once, in either order; a repeated one stays in
-     * the name and makes it invalid. */
-    for (;;) {
-        if (len > SUFFIX_LEN && !c->stop_last &&
-            memcmp(word + len - SUFFIX_LEN, LAST_SUFFIX, SUFFIX_LEN) == 0) {
-            c->stop_last = 1;
-        } else if (len > SUFFIX_LEN && !c->restart_once &&
-                   memcmp(word + len - SUFFIX_LEN, ONCE_SUFFIX,
-                          SUFFIX_LEN) == 0) {
-            c->restart_once = 1;
-        } else {
-            break;
-        }
-        len -= SUFFIX_LEN;
-    }
-    if (!name_ok(word, len)) {
+    len = strcspn(word, ":");
+    if (!name_ok(word, len) || parse_suffixes(word + len, c) != 0) {
         fprintf(err, "child name '%s': use 1-%d of a-z, 0-9, _ and -, "
-                     "optionally followed by :last and :once\n", word,
+                     "optionally followed by :last, :once and "
+                     ":hb=light|soil|hub, each once\n", word,
                 SUPERVISOR_NAME_MAX);
         return -1;
     }
@@ -106,13 +137,19 @@ static int parse_child(int argc, char **argv, int *i,
         fprintf(err, "child '%s': PROGRAM must not be empty\n", c->name);
         return -1;
     }
+    /* A ":hb" child gets two more arguments, "--heartbeat-fd 3". */
+    max_args = SUPERVISOR_MAX_ARGS - (c->heartbeat_process != 0 ? 2 : 0);
     while (*i < argc && strcmp(argv[*i], CHILD_SEPARATOR) != 0) {
-        if (c->argc == SUPERVISOR_MAX_ARGS) {
+        if (c->argc == max_args) {
             fprintf(err, "child '%s': at most %d arguments, program "
-                         "included\n", c->name, SUPERVISOR_MAX_ARGS);
+                         "included\n", c->name, max_args);
             return -1;
         }
         c->argv[c->argc++] = argv[(*i)++];
+    }
+    if (c->heartbeat_process != 0) {
+        c->argv[c->argc++] = g_hb_option;
+        c->argv[c->argc++] = g_hb_fd;
     }
     c->argv[c->argc] = NULL;
     opt->child_count++;
@@ -180,7 +217,7 @@ void supervisor_usage(FILE *out, const char *program)
 {
     fprintf(out,
             "Usage: %s --run-dir DIR [--simulated]\n"
-            "         -- NAME[:last][:once] PROGRAM [ARG...]"
+            "         -- NAME[:last][:once][:hb=ROLE] PROGRAM [ARG...]"
             " [-- NAME... PROGRAM [ARG...]]...\n"
             "\n"
             "Start each PROGRAM (execv, no PATH search) and restart it\n"
@@ -199,6 +236,13 @@ void supervisor_usage(FILE *out, const char *program)
             "                 it for plant-hub until storage recovery\n"
             "                 exists:\n"
             "                   -- hub:last:once /path/to/plant-hub ...\n"
+            "  NAME:hb=ROLE   ROLE is light, soil or hub. The child gets a\n"
+            "                 heartbeat pipe as fd 3 and the arguments\n"
+            "                 --heartbeat-fd 3 (contract v1). It\n"
+            "                 is hung without a valid heartbeat within\n"
+            "                 60 s of its start, then within 30 s of the\n"
+            "                 last one: SIGTERM, SIGKILL after the stop\n"
+            "                 timeout, then restarted as usual.\n"
             "\n"
             "Stop requests: each stops the children in order, others\n"
             "first, then :last ones, with SIGKILL after 15 s and 10 s.\n"
@@ -209,9 +253,10 @@ void supervisor_usage(FILE *out, const char *program)
             "  SIGHUP         terminal hangup: the controlling terminal or\n"
             "                 SSH session went away. Kept ignored if it was\n"
             "                 ignored at start, as under nohup.\n"
-            "This version detects exits and signals only. It\n"
-            "cannot detect a child that is alive but stuck: there is no\n"
-            "heartbeat pipe yet.\n"
+            "Without :hb, the supervisor detects exits and signals only:\n"
+            "it cannot detect a child that is alive but stuck.\n"
+            "After 3 failed runs in a row a child is logged as degraded\n"
+            "(child_degraded); it is still retried with backoff.\n"
             "Exit status: 0 after a clean stop with every log line\n"
             "written, 1 otherwise, 2 for a usage error.\n",
             program);
@@ -256,6 +301,7 @@ const char *supervisor_end_name(supervisor_end end)
     case SUPERVISOR_END_CRASHED: return "crashed";
     case SUPERVISOR_END_START_FAILED: return "start_failed";
     case SUPERVISOR_END_START_CONFIG_ERROR: return "start_config_error";
+    case SUPERVISOR_END_HUNG: return "hung";
     }
     return "unknown";
 }
@@ -273,6 +319,7 @@ int supervisor_should_restart(supervisor_end end)
     case SUPERVISOR_END_FAILED:
     case SUPERVISOR_END_CRASHED:
     case SUPERVISOR_END_START_FAILED:
+    case SUPERVISOR_END_HUNG:
         return 1;
     }
     return 1;   /* unknown: retrying is the recoverable choice */

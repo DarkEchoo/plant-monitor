@@ -25,6 +25,11 @@
  *   --hub-socket PATH    capture_parse_args_output only: the hub's
  *                        Unix-domain socket (capture_socket.h);
  *                        capture_parse_args and _store reject it
+ *   --heartbeat-fd N     capture_parse_args_output only, optional: send
+ *                        supervisor heartbeats (contract v1, agreed;
+ *                        capture_hb_pipe.h) on descriptor N, 3 or more;
+ *                        --tick-ms is then at most 20000;
+ *                        capture_parse_args and _store reject it
  *   --help
  *
  * Numbers are decimal; addresses may also be hex (0x23). Options may not
@@ -37,6 +42,9 @@
 #define CAPTURE_ARGS_TICK_MS_MIN 100u
 #define CAPTURE_ARGS_TICK_MS_MAX 3600000u
 #define CAPTURE_ARGS_EVERY_MAX   1000u
+/* With --heartbeat-fd: one heartbeat per tick must beat the supervisor's
+ * 30 s deadline (SUPERVISOR_HB_TIMEOUT_NS) with room to spare. */
+#define CAPTURE_ARGS_HB_TICK_MS_MAX 20000u
 
 typedef enum {
     CAPTURE_ARGS_RUN,    /* *cfg is filled in */
@@ -65,11 +73,13 @@ capture_args_result capture_parse_args_store(int argc, char *const argv[],
 typedef struct {
     const char *store_dir;    /* --store-dir: TEMPORARY per-sensor storage */
     const char *hub_socket;   /* --hub-socket: the hub (capture_socket.h) */
+    int heartbeat_fd;         /* --heartbeat-fd, or -1 if not given */
 } capture_output;
 
 /*
  * capture_parse_args_output: capture_parse_args plus exactly one output,
- * --hub-socket PATH or --store-dir DIR (both non-empty). On RUN *out
+ * --hub-socket PATH or --store-dir DIR (both non-empty), and an optional
+ * --heartbeat-fd N (3 to INT_MAX; heartbeat_fd -1 when absent). On RUN *out
  * points into argv; otherwise *cfg and *out are untouched. A NULL out
  * returns ERROR without printing.
  */

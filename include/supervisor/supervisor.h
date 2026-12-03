@@ -11,11 +11,12 @@
  * supervisor/supervisor_linux.h. See "Architecture" and the failure-mode
  * table in docs/design.md (mechanism E).
  *
- * What this first version detects: a child that EXITS or is KILLED by a
- * signal (waitpid). What it cannot detect: a child that stays alive but
- * is stuck. That needs the heartbeat pipe (design "Heartbeat messages"),
- * which is not built yet. Until then "healthy" below only means "still
- * running", never "still working".
+ * What it detects: a child that EXITS or is KILLED by a signal (waitpid),
+ * and, for a child started with ":hb=ROLE", a child that stays alive but
+ * sends no valid heartbeat in time (ipc/heartbeat.h, contract v1,
+ * agreed by Michael on PR #32, 2026-12-03). A child without ":hb" is
+ * only known to be "still running", never "still working": a stuck one
+ * is not detected.
  *
  * Exit-status contract of the supervised programs, checked against their
  * code (plant-capture on main 0082caa; plant-hub in PR #24 at 97f38e5):
@@ -33,8 +34,9 @@
 #define SUPERVISOR_NAME_MAX 16          /* characters, without the NUL */
 #define SUPERVISOR_CONFIG_EXIT_STATUS 2
 
-/* Production timings (provisional, agreed by Jesse 2026-12-02; Michael to
- * confirm). Tests pass shorter ones through supervisor_timing. */
+/* Production timings (proposed by Jesse 2026-12-02; the restart backoff
+ * was agreed by Michael on PR #32, 2026-12-03, and stays provisional until the
+ * soak). Tests pass shorter ones through supervisor_timing. */
 #define SUPERVISOR_BACKOFF_BASE_NS  UINT64_C(1000000000)    /* 1 s */
 #define SUPERVISOR_BACKOFF_CAP_NS   UINT64_C(60000000000)   /* 60 s */
 #define SUPERVISOR_RESET_AFTER_NS   UINT64_C(300000000000)  /* 300 s */
@@ -42,6 +44,17 @@
 /* design "Text logs and stopping" (capture) and "Planned shutdown" (hub) */
 #define SUPERVISOR_STOP_FIRST_NS    UINT64_C(15000000000)   /* 15 s */
 #define SUPERVISOR_STOP_LAST_NS     UINT64_C(10000000000)   /* 10 s */
+/* Heartbeat deadlines for ":hb" children (contract v1, agreed): the
+ * first valid heartbeat within 60 s of the start (it covers the hub's
+ * recovery scan), then each within 30 s of the last valid one. */
+#define SUPERVISOR_HB_FIRST_NS      UINT64_C(60000000000)   /* 60 s */
+#define SUPERVISOR_HB_TIMEOUT_NS    UINT64_C(30000000000)   /* 30 s */
+/* The write end of the heartbeat pipe in a ":hb" child, which also gets
+ * "--heartbeat-fd 3" appended to its arguments. */
+#define SUPERVISOR_HEARTBEAT_FD     3
+/* Restartable failures in a row after which a child is logged as
+ * degraded (child_degraded); a run of reset_after_ns clears it. */
+#define SUPERVISOR_DEGRADED_FAILURES 3u
 
 typedef struct {
     uint64_t backoff_base_ns;  /* delay after the first failure in a row */
@@ -50,6 +63,8 @@ typedef struct {
     uint64_t heartbeat_ns;     /* the supervisor's own heartbeat line */
     uint64_t stop_first_ns;    /* SIGTERM to SIGKILL, children stopped first */
     uint64_t stop_last_ns;     /* SIGTERM to SIGKILL, ":last" children */
+    uint64_t hb_first_ns;      /* ":hb": start to the first heartbeat */
+    uint64_t hb_timeout_ns;    /* ":hb": the longest gap between them */
 } supervisor_timing;
 
 /* supervisor_default_timing: the production values above. */
@@ -59,7 +74,10 @@ typedef struct {
     char name[SUPERVISOR_NAME_MAX + 1];
     int stop_last;                       /* ":last": stopped after others */
     int restart_once;                    /* ":once": never restarted */
-    int argc;                            /* program and its arguments */
+    unsigned heartbeat_process;          /* ":hb=ROLE": 1 light, 2 soil,
+                                            3 hub; 0 = no heartbeat */
+    int argc;                            /* program and its arguments,
+                                            "--heartbeat-fd 3" included */
     char *argv[SUPERVISOR_MAX_ARGS + 1]; /* NULL-terminated, for execv */
 } supervisor_child_spec;
 
@@ -78,8 +96,8 @@ typedef enum {
 
 /*
  * supervisor_parse_args:
- *   --run-dir DIR [--simulated] -- NAME[:last][:once] PROGRAM [ARG...]
- *                               [-- NAME[:last][:once] PROGRAM [ARG...]]...
+ *   --run-dir DIR [--simulated]
+ *       -- NAME[:last][:once][:hb=ROLE] PROGRAM [ARG...] [-- ...]...
  * or --help. Every "--" starts a child, so no child argument may be "--".
  * NAME is 1-16 of [a-z0-9_-] and unique; it names the child's log file.
  * ":last" stops the child after the others (the hub). ":once" starts it
@@ -87,6 +105,10 @@ typedef enum {
  * plant-hub must run with ":once", because a restarted hub would meet its
  * own existing log (it refuses that log and exits 1, so nothing is
  * overwritten, but it would be retried forever).
+ * ":hb=ROLE" (light, soil or hub) gives the child a heartbeat pipe on fd
+ * 3 and appends "--heartbeat-fd 3" to its arguments, so with it a child
+ * may have at most SUPERVISOR_MAX_ARGS - 2 arguments of its own. Each
+ * suffix may appear once, in any order.
  * PROGRAM is run with execv: no PATH search. The argv strings are not
  * copied, so argv must outlive opt.
  */
@@ -106,7 +128,9 @@ typedef enum {
     SUPERVISOR_END_CONFIG_ERROR,         /* status 2: never restarted */
     SUPERVISOR_END_CRASHED,              /* killed by a signal */
     SUPERVISOR_END_START_FAILED,         /* fork/setup/exec failed, retry */
-    SUPERVISOR_END_START_CONFIG_ERROR    /* exec found no usable program */
+    SUPERVISOR_END_START_CONFIG_ERROR,   /* exec found no usable program */
+    SUPERVISOR_END_HUNG                  /* no valid heartbeat in time;
+                                            stopped by the supervisor */
 } supervisor_end;
 
 /*

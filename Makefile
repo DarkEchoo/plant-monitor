@@ -96,12 +96,24 @@ CAPTURE_SOCKET_HDRS := include/capture_socket.h src/capture_socket_sys.h \
 CAPTURE_PROG_SRCS += src/capture_socket.c src/ipc/wire.c
 CAPTURE_PROG_HDRS += include/capture_socket.h src/capture_socket_sys.h \
 	include/ipc/wire.h
+# --heartbeat-fd: heartbeat contract v1 to plant-supervisor.
+CAPTURE_PROG_SRCS += src/capture_hb_pipe.c src/ipc/heartbeat.c
+CAPTURE_PROG_HDRS += include/capture_hb_pipe.h include/ipc/heartbeat.h
 SUPERVISOR_TARGET := $(BUILD_DIR)/plant-supervisor
 SUPERVISOR_TEST_TARGET := $(BUILD_DIR)/test_supervisor
 SUPERVISOR_LINUX_TEST_TARGET := $(BUILD_DIR)/test_supervisor_linux
 FAKE_CHILD_TARGET := $(BUILD_DIR)/test-fake-child
-SUPERVISOR_SRCS := src/supervisor/supervisor.c
-SUPERVISOR_HDRS := include/supervisor/supervisor.h
+HEARTBEAT_TEST_TARGET := $(BUILD_DIR)/test_heartbeat
+HEARTBEAT_SRCS := src/ipc/heartbeat.c
+HEARTBEAT_HDRS := include/ipc/heartbeat.h
+# test-capture-sim: the real plant-capture main with a fake, failing I2C
+# device and no i2c_linux.c (tests/capture_sim_env.c); for the supervisor
+# process tests only. It never opens /dev/i2c-N.
+CAPTURE_SIM_TARGET := $(BUILD_DIR)/test-capture-sim
+CAPTURE_SIM_SRCS := $(filter-out src/capture_main.c src/sensors/i2c_linux.c, \
+	$(CAPTURE_PROG_SRCS)) tests/capture_sim_env.c
+SUPERVISOR_SRCS := src/supervisor/supervisor.c $(HEARTBEAT_SRCS)
+SUPERVISOR_HDRS := include/supervisor/supervisor.h $(HEARTBEAT_HDRS)
 SUPERVISOR_LINUX_SRCS := src/supervisor/supervisor_linux.c $(SUPERVISOR_SRCS)
 SUPERVISOR_LINUX_HDRS := include/supervisor/supervisor_linux.h \
 	src/supervisor/supervisor_linux_sys.h $(SUPERVISOR_HDRS)
@@ -161,14 +173,27 @@ $(SUPERVISOR_TEST_TARGET): tests/test_supervisor.c $(SUPERVISOR_SRCS) \
 	$(CC) $(CFLAGS) tests/test_supervisor.c $(SUPERVISOR_SRCS) \
 		-o $(SUPERVISOR_TEST_TARGET)
 
+$(HEARTBEAT_TEST_TARGET): tests/test_heartbeat.c $(HEARTBEAT_SRCS) \
+	$(HEARTBEAT_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_heartbeat.c $(HEARTBEAT_SRCS) \
+		-o $(HEARTBEAT_TEST_TARGET)
+
 # test-fake-child stands in for plant-capture and plant-hub; it never
 # opens I2C or storage.
-$(FAKE_CHILD_TARGET): tests/fake_child.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/fake_child.c -o $(FAKE_CHILD_TARGET)
+$(FAKE_CHILD_TARGET): tests/fake_child.c $(HEARTBEAT_SRCS) $(HEARTBEAT_HDRS) \
+	| $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/fake_child.c $(HEARTBEAT_SRCS) -o $(FAKE_CHILD_TARGET)
+
+$(CAPTURE_SIM_TARGET): src/capture_main.c tests/capture_sim_env.c \
+	$(CAPTURE_PROG_SRCS) $(CAPTURE_PROG_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c -Dcapture_linux_env=test_capture_linux_env \
+		src/capture_main.c -o $(BUILD_DIR)/capture_main_sim.o
+	$(CC) $(CFLAGS) $(BUILD_DIR)/capture_main_sim.o $(CAPTURE_SIM_SRCS) \
+		-o $(CAPTURE_SIM_TARGET)
 
 $(SUPERVISOR_LINUX_TEST_TARGET): tests/test_supervisor_linux.c \
 	$(SUPERVISOR_LINUX_SRCS) $(SUPERVISOR_LINUX_HDRS) $(FAKE_CHILD_TARGET) \
-	| $(BUILD_DIR)
+	$(CAPTURE_SIM_TARGET) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_supervisor_linux.c $(SUPERVISOR_LINUX_SRCS) \
 		-o $(SUPERVISOR_LINUX_TEST_TARGET)
 
@@ -177,8 +202,22 @@ $(CAPTURE_STORE_TEST_TARGET): tests/test_capture_store.c $(CAPTURE_STORE_SRCS) \
 	$(CC) $(CFLAGS) tests/test_capture_store.c $(CAPTURE_STORE_SRCS) \
 		-o $(CAPTURE_STORE_TEST_TARGET)
 
-$(CAPTURE_TEST_TARGET): tests/test_capture.c $(CAPTURE_SRCS) $(CAPTURE_HDRS) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_capture.c $(CAPTURE_SRCS) -o $(CAPTURE_TEST_TARGET)
+# test_capture also runs the core with the heartbeat sender and a real pipe.
+CAPTURE_HB_SRCS := src/capture_hb_pipe.c src/sensors/capture_log.c \
+	$(HEARTBEAT_SRCS)
+CAPTURE_HB_HDRS := include/capture_hb_pipe.h include/sensors/capture_log.h \
+	$(HEARTBEAT_HDRS)
+CAPTURE_HB_TEST_TARGET := $(BUILD_DIR)/test_capture_hb_pipe
+
+$(CAPTURE_TEST_TARGET): tests/test_capture.c $(CAPTURE_SRCS) $(CAPTURE_HDRS) \
+	$(CAPTURE_HB_SRCS) $(CAPTURE_HB_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_capture.c $(CAPTURE_SRCS) $(CAPTURE_HB_SRCS) \
+		-o $(CAPTURE_TEST_TARGET)
+
+$(CAPTURE_HB_TEST_TARGET): tests/test_capture_hb_pipe.c $(CAPTURE_SRCS) \
+	$(CAPTURE_HDRS) $(CAPTURE_HB_SRCS) $(CAPTURE_HB_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_capture_hb_pipe.c $(CAPTURE_SRCS) \
+		$(CAPTURE_HB_SRCS) -o $(CAPTURE_HB_TEST_TARGET)
 
 $(CAPTURE_LINUX_TEST_TARGET): tests/test_capture_linux.c $(CAPTURE_LINUX_SRCS) \
 	$(CAPTURE_LINUX_HDRS) | $(BUILD_DIR)
@@ -231,6 +270,7 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
 	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
 	$(CAPTURE_SOCKET_TEST_TARGET) \
+	$(HEARTBEAT_TEST_TARGET) $(CAPTURE_HB_TEST_TARGET) \
 	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
@@ -249,6 +289,8 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(HUB_TEST_TARGET)
 	./$(HUB_LINUX_TEST_TARGET)
 	./$(CAPTURE_SOCKET_TEST_TARGET)
+	./$(HEARTBEAT_TEST_TARGET)
+	./$(CAPTURE_HB_TEST_TARGET)
 	./$(SUPERVISOR_TEST_TARGET)
 	./$(SUPERVISOR_LINUX_TEST_TARGET)
 
@@ -266,6 +308,7 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
 	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
 	$(CAPTURE_SOCKET_TEST_TARGET) \
+	$(HEARTBEAT_TEST_TARGET) $(CAPTURE_HB_TEST_TARGET) \
 	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
@@ -285,6 +328,8 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_LINUX_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_SOCKET_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(HEARTBEAT_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_HB_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_LINUX_TEST_TARGET); \
 	else \

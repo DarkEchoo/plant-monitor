@@ -1,0 +1,86 @@
+# plant-monitor@.service: run plant-supervisor (and through it the two
+# capture processes and the hub) at boot, and restart the supervisor if
+# it fails or is killed. STATUS: the setup was agreed by Michael on PR
+# #32, 2026-12-03; not yet installed or tested on the Pi. See
+# deploy/systemd/README.md for installation (Michael, on the Pi) and the
+# tests needed before the soak.
+#
+# Run ONE instance only: the paths under /var/lib/plant-monitor are fixed,
+# so a second instance would loop on lock_busy. The instance name is the
+# Pi user that owns the build:
+#   plant-monitor@<user>.service runs /home/<user>/plant-monitor/build/*
+# as <user> (who must be in the i2c group for /dev/i2c-1).
+#
+# Settings follow the supervisor's real behaviour (src/supervisor_main.c,
+# include/supervisor/supervisor_linux.h):
+# - Exit 0 only after a requested stop (SIGTERM/SIGINT/SIGHUP) with every
+#   log line written; 1 for any failure (including lock_busy); 2 for a
+#   usage error. A crash or SIGKILL is a failure too.
+# - On SIGTERM it stops the captures (SIGKILL after 15 s), then the hub
+#   (SIGKILL after 10 s): at most about 25 s, so TimeoutStopSec=45s.
+# - Its children are in their own process groups and stopped in order by
+#   the supervisor, so only the supervisor may get systemd's SIGTERM:
+#   KillMode=mixed (anything left at the end is SIGKILLed).
+#
+# The hub stays "hub:last:once" until hub recovery under the supervisor
+# is verified on the Pi and the refused-log policy is agreed. No child
+# has ":hb" yet: capture sends heartbeats (contract v1), but that is not
+# verified on the Pi, and the hub does not send them yet (Michael's part).
+
+[Unit]
+Description=Plant monitor supervisor (captures and hub) for %i
+Documentation=file:///home/%i/plant-monitor/deploy/systemd/README.md
+After=local-fs.target
+# Never give up restarting: a supervisor that keeps failing is logged
+# each time and retried every RestartSec.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=%i
+# sh opens the log as %i, after StateDirectory= has made the folder, then
+# execs the supervisor, which stays the main process (its exit status is
+# the service's). "true >>FILE || exit 1" turns an unwritable log into
+# exit 1 (retried), not the shell's own status 2 (a usage error here).
+ExecStart=/bin/sh -c 'true >>/var/lib/plant-monitor/run/supervisor.log || exit 1; \
+exec /home/%i/plant-monitor/build/plant-supervisor \
+    --run-dir /var/lib/plant-monitor/run \
+    -- light /home/%i/plant-monitor/build/plant-capture \
+        --sensor light --bus 1 \
+        --hub-socket /var/lib/plant-monitor/data/hub.sock \
+    -- soil /home/%i/plant-monitor/build/plant-capture \
+        --sensor soil --bus 1 \
+        --hub-socket /var/lib/plant-monitor/data/hub.sock \
+    -- hub:last:once /home/%i/plant-monitor/build/plant-hub \
+        --data-dir /var/lib/plant-monitor/data \
+    >>/var/lib/plant-monitor/run/supervisor.log 2>&1'
+
+Restart=on-failure
+RestartSec=10s
+# 2 is a usage error: restarting cannot fix it.
+RestartPreventExitStatus=2
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45s
+
+# /var/lib/plant-monitor/{run,data}, owned by %i, mode 0700. The Pi's
+# /tmp is RAM, so nothing is kept there.
+StateDirectory=plant-monitor plant-monitor/run plant-monitor/data
+StateDirectoryMode=0700
+UMask=0077
+StandardInput=null
+# Only sh's own errors (before exec) reach the journal.
+StandardOutput=journal
+StandardError=inherit
+
+# No network: the hub's socket is AF_UNIX; I2C uses ioctl on /dev/i2c-1.
+# PrivateDevices= must NOT be set: it would hide /dev/i2c-1.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

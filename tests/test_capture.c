@@ -1,3 +1,5 @@
+#include "capture_hb_pipe.h"
+#include "ipc/heartbeat.h"
 #include "sensors/bh1750.h"
 #include "sensors/capture.h"
 #include "sensors/i2c_mock.h"
@@ -9,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifdef NDEBUG
 #error "tests rely on assert; do not build them with NDEBUG"
@@ -1514,6 +1517,104 @@ static void test_read_clock_ns(void)
 }
 
 /* main: run every SIMULATED capture-core test; abort on the first failure. */
+/* One decoded heartbeat pipe message, for test_heartbeat_pipe. */
+typedef struct {
+    heartbeat_check checks[MAX_RECORDS];
+    heartbeat_message msgs[MAX_RECORDS];
+    unsigned n;
+} pipe_seen;
+
+/* on_pipe_message: record what the supervisor's reader decoded. */
+static void on_pipe_message(void *ctx, heartbeat_check check,
+                            const heartbeat_message *msg)
+{
+    pipe_seen *ps = ctx;
+
+    assert(ps->n < MAX_RECORDS);
+    ps->checks[ps->n] = check;
+    if (msg != NULL) {
+        ps->msgs[ps->n] = *msg;
+    }
+    ps->n++;
+}
+
+/*
+ * test_heartbeat_pipe: the real capture core with the heartbeat sender
+ * (capture_hb_pipe, contract v1) around its sink and a real pipe, read
+ * back with the supervisor's decoder. Light, scripted I2C: tick 0 is
+ * valid, tick 1's read fails. Every capture heartbeat becomes exactly one
+ * valid message from process 1, in order: STARTING and OK as OK,
+ * DEGRADED as DEGRADED, each stamped with the capture clock.
+ */
+static void test_heartbeat_pipe(void)
+{
+    capture_config cfg = light_config();
+    capture_env env = {fake_open, fake_read_clock, fake_sleep_until,
+                       fake_trust, fake_stop, NULL, 1};
+    capture_sink inner = {record_sample, record_heartbeat, NULL};
+    capture_hb_pipe hb;
+    capture_sink sink;
+    capture_outcome out;
+    pipe_seen ps;
+    heartbeat_reader r;
+    uint8_t buf[MAX_RECORDS * HEARTBEAT_MESSAGE_BYTES];
+    ssize_t n;
+    FILE *log = tmpfile();
+    int p[2];
+    unsigned i;
+    int saw_starting = 0;
+    int saw_ok = 0;
+    int saw_degraded = 0;
+    fake f;
+
+    assert(log != NULL);
+    fake_init(&f, 3);
+    script_light_init(&f);
+    script_light_measure(&f);
+    script_light_measure_read_fails(&f, EREMOTEIO);
+    script_light_init(&f);       /* the reinit on tick 2, if it runs */
+    script_light_measure(&f);
+    env.ctx = &f;
+    inner.ctx = &f;
+    assert(pipe(p) == 0);
+    assert(capture_hb_pipe_prepare_fd(p[1]) == 0);
+    assert(capture_hb_pipe_init(&hb, &inner, p[1], CAPTURE_SENSOR_LIGHT,
+                                &env, log) == 0);
+    sink = capture_hb_pipe_sink(&hb);
+    assert(capture_run(&cfg, &env, &sink, &out) == CAPTURE_EXIT_STOPPED);
+    assert(close(p[1]) == 0);
+
+    n = read(p[0], buf, sizeof buf);
+    assert(n >= 0 && (size_t)n == f.n_heartbeats * HEARTBEAT_MESSAGE_BYTES);
+    assert(read(p[0], buf, 1) == 0);           /* nothing more: EOF */
+    assert(close(p[0]) == 0);
+    memset(&ps, 0, sizeof ps);
+    heartbeat_reader_init(&r, HEARTBEAT_PROCESS_LIGHT);
+    heartbeat_reader_feed(&r, buf, (size_t)n, on_pipe_message, &ps);
+    assert(heartbeat_reader_discard(&r) == 0);
+    assert(ps.n == f.n_heartbeats && hb.sent == f.n_heartbeats);
+    assert(hb.skipped_full == 0 && hb.clock_failures == 0);
+    for (i = 0; i < ps.n; i++) {
+        capture_state st = f.heartbeats[i].state;
+
+        assert(ps.checks[i] == HEARTBEAT_VALID);
+        assert(ps.msgs[i].process == HEARTBEAT_PROCESS_LIGHT);
+        assert(ps.msgs[i].state == (st == CAPTURE_STATE_DEGRADED
+                                        ? HEARTBEAT_STATE_DEGRADED
+                                        : HEARTBEAT_STATE_OK));
+        /* the fake clock stands at the tick's deadline when it is sent */
+        assert(ps.msgs[i].mono_ns ==
+               (uint64_t)f.heartbeats[i].scheduled_mono_ns);
+        saw_starting |= st == CAPTURE_STATE_STARTING;
+        saw_ok |= st == CAPTURE_STATE_OK;
+        saw_degraded |= st == CAPTURE_STATE_DEGRADED;
+    }
+    assert(saw_starting && saw_ok && saw_degraded);
+    assert(f.n_samples >= 2 && f.samples[0].valid && !f.samples[1].valid);
+    assert(fseek(log, 0, SEEK_END) == 0 && ftell(log) == 0);  /* no events */
+    assert(fclose(log) == 0);
+}
+
 int main(void)
 {
     test_config_proposed();
@@ -1548,6 +1649,7 @@ int main(void)
     test_close_failure_precedence();
     test_sequence_exhausted();
     test_names();
+    test_heartbeat_pipe();
 
     puts("SIMULATED capture core tests passed (scripted mock, fake clock "
          "and sink; no sensor hardware or /dev/i2c device used; proposed "

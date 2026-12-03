@@ -203,3 +203,56 @@ bug that you caught.
   - the macOS path is not compiled or tested;
   - whether systemd could replace mechanism E is unchecked against the course brief.
 - **Transcripts:** the raw session transcripts and the reviewer agents' transcripts are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed,** because the session metadata contains my personal email and this repository is public. The continuation session's copy is a checkpoint.
+
+## Episode: heartbeat hang detection, capture heartbeats and the systemd unit (M4), 2026-12-03
+
+- **What I asked:**
+  - build heartbeat-based hang detection before the soak, but first post the exact shared contract on #32 for Michael's agreement, with proposals clearly labelled;
+  - build only the supervisor side and hardware-free tests until he agrees, in a branch separate from #32;
+  - keep refused logs on bounded-backoff retries, leave the file untouched, log the degraded state, and ask Michael to confirm that;
+  - prepare and validate a systemd unit after checking the supervisor's real exit codes, leaving installation to Michael;
+  - after Michael agreed on #32, finish the capture sender under the agreed contract, with the hub sender left to Michael;
+  - keep fake-child tests, real capture code tests and the pending Pi checks clearly apart, and show the diff before any commit.
+- **Agreement:** on #32 (issue comment 7391333085), Michael agreed to:
+  - heartbeat contract v1, keeping the 60 s and 30 s deadlines;
+  - the restart backoff and the degraded/recovered logging (the refused-log policy);
+  - the systemd setup.
+
+  He writes the hub sender, and wants `hub:last:once` removed before the soak. The wording changed from PROPOSED to agreed only for those items; the capture rates are still PROPOSED.
+- **What was built** (branch `jesse/supervisor-heartbeat`, based on #32's `be63817`):
+  - `ipc/heartbeat`: a 16-byte message with checks and reassembly, and no I/O.
+  - **Supervisor:** `NAME:hb=ROLE` gives the child a non-blocking pipe as fd 3 plus `--heartbeat-fd 3`. It finds a hang at the deadline, then sends SIGTERM, SIGKILL after the stop timeout, and restarts with `end=hung`. It also logs `child_degraded` after 3 failures in a row and `child_recovered` after 300 s.
+  - **Capture:** `capture_hb_pipe` wraps the existing sink, so `capture_run` is unchanged. It sends STARTING and OK as OK, and DEGRADED as DEGRADED. Write errors follow the contract: EINTR retry; EAGAIN log and skip; EPIPE, other errors or a short write log and exit 1. `--heartbeat-fd` limits `--tick-ms` to 20 s.
+  - **`deploy/systemd/plant-monitor@.service` and its README:**
+    - `Restart=on-failure`, with no restart for exit 2;
+    - `KillMode=mixed`, `TimeoutStopSec=45s`, no network;
+    - the log is opened by a small `sh -c … exec` running as the user;
+    - still `hub:last:once` and no `:hb`.
+- **Bugs caught before any commit:**
+  - **By my own tests:**
+    - the first deadline was counted from before `fork`, so a child lost its fork/exec time;
+    - two timing tests could flake;
+    - a descriptor check was measured at an unstable moment, which a mutation run exposed.
+  - **By the round 1 review** (no blockers):
+    - `child_recovered` could be skipped;
+    - no test showed that deadlines wake the loop;
+    - `StandardOutput=append:` would create a root-owned log, possibly before its folder existed;
+    - the crash case was undocumented.
+  - **By the round 2 review** (no blockers): a tick longer than 30 s would get a healthy `:hb` capture restarted, shown by running it.
+
+  All fixed, with tests, except as recorded in `docs/reviews/M4-supervisor-heartbeat-agent-review.md`.
+- **Evidence kinds, kept apart. All are SIMULATED and from my desktop:**
+  - **fake-child tests:** scripted heartbeats to the real supervisor;
+  - **sender unit tests:** scripted write errors and a real pipe;
+  - **real capture code with fake I2C:**
+    - `capture_run`, the sender and a real pipe, decoded by the supervisor's reader;
+    - the real `plant-capture` main built as `test-capture-sim` with a fake failing device and **no `i2c_linux.c` linked**, run under the supervisor with `:hb=soil`: valid first heartbeat, DEGRADED without a restart, then SIGSTOP → hung → SIGKILL → restarted;
+  - **systemd:** `systemd-analyze verify` on a copy, and a `systemd --user` test unit generated from the real file with fake children. Results: restart after `kill -9` in about 10 s with `previous_run=unclean`; ordered stop, `inactive`; exit 2 not restarted; log and folders owned by the user.
+- **Mutation testing:**
+  - supervisor side: run 1 caught 12/14 and run 2 caught 13/17, and the gaps were closed. The one survivor is the end-of-run recovery fallback, which no test can reach without injecting a missed wakeup;
+  - capture side: 12/12 caught.
+- **Still pending:**
+  - **Pi:** the real `plant-capture` binary with sensors; hub recovery under the supervisor; installing the unit; `kill -9`, reboot and stop of the service; the crash case for a slow hub.
+  - **Michael:** the hub sender; the `docs/design.md` wording; installing the unit.
+  - **Not claimed:** no Pi, live-sensor or soak result.
+- **Transcripts:** the raw session and reviewer transcripts are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed**, because the session metadata contains my personal email and this repository is public.

@@ -20,12 +20,13 @@ typedef enum {
     OPT_EVERY,
     OPT_STORE_DIR,      /* capture_parse_args_store and _output only */
     OPT_HUB_SOCKET,     /* capture_parse_args_output only */
+    OPT_HEARTBEAT_FD,   /* capture_parse_args_output only */
     OPT_COUNT
 } option_id;
 
 static const char *const option_names[OPT_COUNT] = {
     "--sensor", "--bus", "--addr", "--tick-ms", "--every", "--store-dir",
-    "--hub-socket"
+    "--hub-socket", "--heartbeat-fd"
 };
 
 /*
@@ -99,14 +100,17 @@ static option_id find_option(const char *arg)
 
 /*
  * parse_args: every public parser. A NULL store_dir makes --store-dir an
- * unknown argument, and a NULL hub_socket makes --hub-socket one, exactly
- * as before they existed. With only store_dir, --store-dir is required;
- * with both, exactly one of the two is required.
+ * unknown argument, and a NULL hub_socket makes --hub-socket one (and a
+ * NULL heartbeat_fd --heartbeat-fd), exactly as before they existed.
+ * With only store_dir, --store-dir is required; with both, exactly one
+ * of the two is required. With --heartbeat-fd the tick may be at most
+ * CAPTURE_ARGS_HB_TICK_MS_MAX (one heartbeat is sent per tick).
  */
 static capture_args_result parse_args(int argc, char *const argv[],
                                       capture_config *cfg,
                                       const char **store_dir,
-                                      const char **hub_socket, FILE *err)
+                                      const char **hub_socket,
+                                      int *heartbeat_fd, FILE *err)
 {
     const char *value[OPT_COUNT] = {NULL};
     const char *program;
@@ -134,7 +138,8 @@ static capture_args_result parse_args(int argc, char *const argv[],
         }
         id = find_option(opt);
         if (id == OPT_COUNT || (id == OPT_STORE_DIR && store_dir == NULL) ||
-            (id == OPT_HUB_SOCKET && hub_socket == NULL)) {
+            (id == OPT_HUB_SOCKET && hub_socket == NULL) ||
+            (id == OPT_HEARTBEAT_FD && heartbeat_fd == NULL)) {
             fprintf(err, "%s: unknown argument '%s'\n", program, opt);
             return CAPTURE_ARGS_ERROR;
         }
@@ -241,7 +246,32 @@ static capture_args_result parse_args(int argc, char *const argv[],
         return CAPTURE_ARGS_ERROR;
     }
 
+    if (heartbeat_fd != NULL && value[OPT_HEARTBEAT_FD] != NULL &&
+        (!parse_decimal(value[OPT_HEARTBEAT_FD], INT_MAX, &v) ||
+         v <= 2ul)) {   /* 0-2 are stdin, stdout and stderr */
+        fprintf(err, "%s: --heartbeat-fd must be a decimal descriptor "
+                     "number from 3 to %d, not '%s'\n", program, INT_MAX,
+                value[OPT_HEARTBEAT_FD]);
+        return CAPTURE_ARGS_ERROR;
+    }
+
+    /* One heartbeat per tick, and the supervisor finds a child hung 30 s
+     * after its last one: a longer tick would get a healthy capture
+     * restarted. 20 s leaves a third of the deadline for overruns. */
+    if (heartbeat_fd != NULL && value[OPT_HEARTBEAT_FD] != NULL &&
+        parsed.tick_period_ns >
+            (int64_t)CAPTURE_ARGS_HB_TICK_MS_MAX * NSEC_PER_MSEC) {
+        fprintf(err, "%s: with --heartbeat-fd, --tick-ms must be at most "
+                     "%u (one heartbeat per tick; the supervisor's "
+                     "deadline is 30 s)\n", program,
+                CAPTURE_ARGS_HB_TICK_MS_MAX);
+        return CAPTURE_ARGS_ERROR;
+    }
+
     *cfg = parsed;
+    if (heartbeat_fd != NULL) {
+        *heartbeat_fd = value[OPT_HEARTBEAT_FD] != NULL ? (int)v : -1;
+    }
     if (store_dir != NULL) {
         *store_dir = value[OPT_STORE_DIR];
     }
@@ -255,7 +285,7 @@ static capture_args_result parse_args(int argc, char *const argv[],
 capture_args_result capture_parse_args(int argc, char *const argv[],
                                        capture_config *cfg, FILE *err)
 {
-    return parse_args(argc, argv, cfg, NULL, NULL, err);
+    return parse_args(argc, argv, cfg, NULL, NULL, NULL, err);
 }
 
 /* capture_parse_args_store: see capture_args.h. */
@@ -267,7 +297,7 @@ capture_args_result capture_parse_args_store(int argc, char *const argv[],
     if (store_dir == NULL) {
         return CAPTURE_ARGS_ERROR;
     }
-    return parse_args(argc, argv, cfg, store_dir, NULL, err);
+    return parse_args(argc, argv, cfg, store_dir, NULL, NULL, err);
 }
 
 /* capture_parse_args_output: see capture_args.h. */
@@ -275,14 +305,14 @@ capture_args_result capture_parse_args_output(int argc, char *const argv[],
                                               capture_config *cfg,
                                               capture_output *out, FILE *err)
 {
-    capture_output parsed = {NULL, NULL};
+    capture_output parsed = {NULL, NULL, -1};
     capture_args_result r;
 
     if (out == NULL) {
         return CAPTURE_ARGS_ERROR;
     }
     r = parse_args(argc, argv, cfg, &parsed.store_dir, &parsed.hub_socket,
-                   err);
+                   &parsed.heartbeat_fd, err);
     if (r == CAPTURE_ARGS_RUN) {
         *out = parsed;
     }
@@ -296,6 +326,7 @@ void capture_usage(FILE *out, const char *program)
         "usage: %s --sensor light|soil --bus N\n"
         "       (--hub-socket PATH | --store-dir DIR)\n"
         "       [--addr ADDR] [--tick-ms N] [--every N]\n"
+        "       [--heartbeat-fd N]\n"
         "\n"
         "Capture one sensor on /dev/i2c-N. Run one process per sensor.\n"
         "\n"
@@ -313,12 +344,19 @@ void capture_usage(FILE *out, const char *program)
         "                       Unix-domain socket (wire v1). Readings that\n"
         "                       cannot be sent are logged and dropped;\n"
         "                       capture keeps running.\n"
-        "  --store-dir DIR      existing directory for this sensor's storage\n"
-        "                       log. TEMPORARY per-sensor integration until\n"
+        "  --store-dir DIR      existing directory for this sensor's\n"
+        "                       storage log. TEMPORARY per-sensor integration until\n"
         "                       the hub exists: use one directory per sensor;\n"
         "                       sequence numbers are per process, not\n"
         "                       hub-wide. A previous run's log in DIR is\n"
         "                       refused (no recovery yet).\n"
+        "  --heartbeat-fd N     also send a 16-byte heartbeat (contract v1,\n"
+        "                       include/ipc/heartbeat.h) on descriptor N\n"
+        "                       every tick. plant-supervisor adds\n"
+        "                       --heartbeat-fd 3 for a NAME:hb=light|soil\n"
+        "                       child; without it none is sent. With it,\n"
+        "                       --tick-ms is at most 20000. Give it only\n"
+        "                       a pipe: N is set non-blocking.\n"
         "  --help               show this text\n"
         "\n"
         "Numbers are decimal; hex only for --addr (0x23). A leading 0 is\n"
