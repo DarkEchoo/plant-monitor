@@ -1237,8 +1237,8 @@ static void test_restart_after_program_missing(void)
     ctx_close(&c);
 }
 
-/* test_once: a child marked :once is never restarted (what plant-hub
- * needs until storage recovery exists); its sibling is unaffected. */
+/* test_once: a child marked :once is never restarted (how plant-hub runs
+ * until its restart is checked on the Pi); its sibling is unaffected. */
 static void test_once(void)
 {
     ctx c;
