@@ -31,6 +31,9 @@ static const char *status_name(storage_log_status status)
     case STORAGE_LOG_FAILED: return "FAILED";
     case STORAGE_LOG_ALREADY_OPEN: return "ALREADY_OPEN";
     case STORAGE_LOG_BAD_TAIL: return "BAD_TAIL";
+    case STORAGE_LOG_OUT_OF_PLACE: return "OUT_OF_PLACE";
+    case STORAGE_LOG_NO_VALID_RECORD: return "NO_VALID_RECORD";
+    case STORAGE_LOG_DAMAGE_TOO_LONG: return "DAMAGE_TOO_LONG";
     default: return "UNKNOWN";
     }
 }
@@ -49,6 +52,8 @@ static const char *stage_name(storage_log_stage stage)
     case STORAGE_LOG_STAGE_SYNC: return "SYNC";
     case STORAGE_LOG_STAGE_CLOSE_FILE: return "CLOSE_FILE";
     case STORAGE_LOG_STAGE_READ_TAIL: return "READ_TAIL";
+    case STORAGE_LOG_STAGE_READ: return "READ";
+    case STORAGE_LOG_STAGE_TRUNCATE: return "TRUNCATE";
     default: return "UNKNOWN";
     }
 }
@@ -284,14 +289,72 @@ static hub_status storage_failed(hub *h, const char *op,
     return HUB_STORAGE_FAILED;
 }
 
+/* opt_u64: N, or "none" when have is 0, into buf. */
+static const char *opt_u64(char *buf, size_t size, int have, uint64_t v)
+{
+    if (!have) {
+        return "none";
+    }
+    (void)snprintf(buf, size, "%" PRIu64, v);
+    return buf;
+}
+
+/*
+ * log_recovery: one store_recovery line with the result and everything
+ * recovery found (docs/design.md, "Recovery" step 5), also on refusal.
+ */
+static hub_status log_recovery(hub *h, const char *name,
+                               storage_log_result r,
+                               const storage_recovery_report *rep)
+{
+    char skipped[24];
+    char damaged[24];
+    char last[24];
+    char next[24];
+    char buf[FIELDS_CAP];
+    size_t n;
+    int ok = r.status == STORAGE_LOG_OK;
+    /* Only a finished scan knows where the damaged end starts; a scan
+     * stopped by a refused record or an error found none. */
+    int scanned = ok || r.status == STORAGE_LOG_DAMAGE_TOO_LONG ||
+                  r.status == STORAGE_LOG_NO_VALID_RECORD;
+
+    n = (size_t)snprintf(
+        buf, sizeof buf,
+        " file=%s result=%s stage=%s errno=%d size_bytes=%" PRIu64
+        " valid_records=%" PRIu64 " skipped_records=%" PRIu64
+        " first_skipped_offset=%s damaged_end_offset=%s removed_bytes=%"
+        PRIu64 " last_valid_sequence=%s next_sequence=%s",
+        name, status_name(r.status), stage_name(r.stage), r.os_errno,
+        rep->size_bytes, rep->valid_records, rep->skipped_records,
+        opt_u64(skipped, sizeof skipped, rep->skipped_records > 0,
+                rep->first_skipped_offset_bytes),
+        opt_u64(damaged, sizeof damaged,
+                scanned && rep->kept_bytes < rep->size_bytes,
+                rep->kept_bytes),
+        rep->removed_bytes,
+        opt_u64(last, sizeof last, rep->valid_records > 0,
+                rep->last_valid_sequence),
+        opt_u64(next, sizeof next, ok, rep->next_sequence));
+    if (n < sizeof buf && (r.status == STORAGE_LOG_BAD_RECORD ||
+                           r.status == STORAGE_LOG_SIMULATED_MISMATCH ||
+                           r.status == STORAGE_LOG_OUT_OF_PLACE)) {
+        (void)snprintf(buf + n, sizeof buf - n, " refused_offset=%" PRIu64,
+                       rep->refused_offset_bytes);
+    }
+    return emit(h, "store_recovery", 1, buf);
+}
+
 /* hub_open: see hub.h. */
 hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
                     const hub_start *start,
                     const struct storage_log_sys *sys)
 {
     const char *name = hub_log_file_name(simulated);
+    storage_recovery_report rep;
     storage_record rec;
     storage_log_result r;
+    uint64_t first;
     hub_status st;
 
     memset(h, 0, sizeof *h);
@@ -304,20 +367,42 @@ hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
                  : start->mono_ns < 0 ? ERANGE : 0);
     h->next_heartbeat_ns = h->now_ns;
 
-    r = sys != NULL ? storage_log_open_sys(&h->writer, dir_path, name,
-                                           HUB_FIRST_SEQUENCE, h->simulated,
-                                           sys)
-                    : storage_log_open(&h->writer, dir_path, name,
-                                       HUB_FIRST_SEQUENCE, h->simulated);
+    /* Recovery first: it leaves a file the writer accepts, synced, and
+     * says where numbering continues. */
+    memset(&rep, 0, sizeof rep);
+    r = sys != NULL ? storage_log_recover_sys(dir_path, name,
+                                              HUB_FIRST_SEQUENCE,
+                                              h->simulated, &rep, sys)
+                    : storage_log_recover(dir_path, name, HUB_FIRST_SEQUENCE,
+                                          h->simulated, &rep);
+    if (start->read_clock != NULL) {
+        /* Recovery can take seconds on a long log: never stamp the
+         * lines after it with the time read before it. */
+        uint64_t ns = 0;
+        int err = start->read_clock(start->clock_ctx, &ns);
+
+        hub_set_time(h, ns, err);
+    }
+    st = log_recovery(h, name, r, &rep);
     if (r.status != STORAGE_LOG_OK) {
-        return storage_failed(h, "open", r, NULL);
+        return worse(st, storage_failed(h, "recover", r, NULL));
+    }
+    first = rep.next_sequence;
+    h->stored_through = first - 1;   /* recovery synced all before it */
+
+    r = sys != NULL ? storage_log_open_sys(&h->writer, dir_path, name,
+                                           first, h->simulated, sys)
+                    : storage_log_open(&h->writer, dir_path, name, first,
+                                       h->simulated);
+    if (r.status != STORAGE_LOG_OK) {
+        return worse(st, storage_failed(h, "open", r, NULL));
     }
     line_start(h, "store_open");
     fprintf(h->log, " dir=%s file=%s first_sequence=%" PRIu64, dir_path,
-            name, HUB_FIRST_SEQUENCE);
-    st = line_end(h);
+            name, first);
+    st = worse(st, line_end(h));
 
-    storage_record_start(HUB_FIRST_SEQUENCE, h->simulated, start->wall_ns,
+    storage_record_start(first, h->simulated, start->wall_ns,
                          start->wall_errno, start->mono_ns,
                          start->mono_errno, start->trust, &rec);
     r = storage_log_append(&h->writer, &rec, h->now_ns);
@@ -325,7 +410,7 @@ hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
         r = storage_log_flush(&h->writer);
     }
     if (r.status != STORAGE_LOG_OK) {
-        return storage_failed(h, "start", r, NULL);
+        return worse(st, storage_failed(h, "start", r, NULL));
     }
     st = worse(st, after_write(h, "start"));
     return worse(st, hub_timers(h));   /* the first heartbeat */
