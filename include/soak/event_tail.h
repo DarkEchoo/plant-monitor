@@ -1,6 +1,8 @@
 #ifndef SOAK_EVENT_TAIL_H
 #define SOAK_EVENT_TAIL_H
 
+#include "soak/kv.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,7 +36,7 @@
 
 #define SOAK_TAIL_LINE_CAP 2048          /* longer lines are counted as long */
 #define SOAK_TAIL_EVENT_MAX 48           /* distinct event names per log */
-#define SOAK_TAIL_EVENT_NAME_CAP 32      /* longest event name + NUL */
+#define SOAK_TAIL_EVENT_NAME_CAP SOAK_KV_EVENT_CAP   /* name + NUL */
 #define SOAK_TAIL_COUNTER_MAX 12
 
 typedef enum soak_source {

@@ -1,4 +1,5 @@
 #include "soak/event_tail.h"
+#include "soak/kv.h"
 
 #include <string.h>
 
@@ -37,92 +38,6 @@ void soak_tail_init(soak_tail *t, soak_source source)
     t->source = source;
 }
 
-/* word_is: the line starts with word followed by a space or its end. */
-static int word_is(const char *line, size_t len, const char *word)
-{
-    size_t n = strlen(word);
-
-    return len >= n && memcmp(line, word, n) == 0 &&
-           (len == n || line[n] == ' ');
-}
-
-/*
- * find_key: the value of " key=" (or "key=" at the start) in the line, as
- * [*val, *val_end). Returns 1 if found.
- */
-static int find_key(const char *line, size_t len, const char *key,
-                    const char **val, const char **val_end)
-{
-    size_t key_len = strlen(key);
-    size_t i;
-
-    for (i = 0; i + key_len < len; i++) {
-        if ((i == 0 || line[i - 1] == ' ') &&
-            memcmp(line + i, key, key_len) == 0 && line[i + key_len] == '=') {
-            const char *v = line + i + key_len + 1;
-            const char *e = v;
-
-            while (e < line + len && *e != ' ') {
-                e++;
-            }
-            *val = v;
-            *val_end = e;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* parse_u64: digits only, no overflow; 1 if valid. */
-static int parse_u64(const char *p, const char *end, uint64_t *out)
-{
-    uint64_t v = 0;
-
-    if (p >= end) {
-        return 0;
-    }
-    for (; p < end; p++) {
-        unsigned d;
-
-        if (*p < '0' || *p > '9') {
-            return 0;
-        }
-        d = (unsigned)(*p - '0');
-        if (v > (UINT64_MAX - d) / 10) {
-            return 0;
-        }
-        v = v * 10 + d;
-    }
-    *out = v;
-    return 1;
-}
-
-/*
- * event_name: the event=<name> of the line into name. A name is 1 to
- * SOAK_TAIL_EVENT_NAME_CAP - 1 bytes of [a-z0-9_]. Returns 1 if valid.
- */
-static int event_name(const char *line, size_t len,
-                      char name[SOAK_TAIL_EVENT_NAME_CAP])
-{
-    const char *v;
-    const char *e;
-    const char *p;
-
-    if (!find_key(line, len, "event", &v, &e) || v == e ||
-        e - v >= SOAK_TAIL_EVENT_NAME_CAP) {
-        return 0;
-    }
-    for (p = v; p < e; p++) {
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
-              *p == '_')) {
-            return 0;
-        }
-    }
-    memcpy(name, v, (size_t)(e - v));
-    name[e - v] = '\0';
-    return 1;
-}
-
 /* new_run: a start event or a counter reset: bank the last values. */
 static void new_run(soak_tail *t)
 {
@@ -145,11 +60,8 @@ static void take_counters(soak_tail *t, const char *line, size_t len)
 
     t->counter_lines++;
     for (i = 0; i < spec->n_counters; i++) {
-        const char *v;
-        const char *e;
-
-        have[i] = find_key(line, len, spec->counters[i], &v, &e) &&
-                  parse_u64(v, e, &value[i]);
+        have[i] = soak_kv_u64(line, len, spec->counters[i], &value[i]) ==
+                  SOAK_KV_OK;
         if (!have[i]) {
             t->missing_counter_values++;
         } else if (value[i] < t->counter_last[i]) {
@@ -192,17 +104,15 @@ static void count_event(soak_tail *t, const char *name)
 static void count_line(soak_tail *t, const char *line, size_t len)
 {
     const source_spec *spec = &specs[t->source];
-    char name[SOAK_TAIL_EVENT_NAME_CAP];
+    char name[SOAK_KV_EVENT_CAP];
 
     t->lines++;
-    if (word_is(line, len, "LIVE")) {
-        t->live_lines++;
-    } else if (word_is(line, len, "SIMULATED")) {
-        t->simulated_lines++;
-    } else {
-        t->unlabeled_lines++;
+    switch (soak_kv_label_of(line, len)) {
+    case SOAK_KV_LABEL_LIVE: t->live_lines++; break;
+    case SOAK_KV_LABEL_SIMULATED: t->simulated_lines++; break;
+    case SOAK_KV_LABEL_NONE: t->unlabeled_lines++; break;
     }
-    if (!event_name(line, len, name)) {
+    if (!soak_kv_event(line, len, name)) {
         t->no_event_lines++;
         return;
     }
