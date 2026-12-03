@@ -92,8 +92,9 @@
  * - At end-of-file or a read error, an unfinished message is discarded
  *   (heartbeat_partial) and the read end is closed; a child still
  *   running is hung at its deadline (child_hung pipe_open=0).
- * - A hung child: child_hung (with counts), SIGTERM, then SIGKILL after
- *   stop_first_ns (stop_last_ns for :last). It ends as end=hung and
+ * - A hung child: child_hung (with counts, detected_mono_ns and
+ *   kill_due_mono_ns), SIGTERM, then SIGKILL stop_first_ns (stop_last_ns
+ *   for :last) after detection. It ends as end=hung and
  *   follows the restart rules (":once" is respected). A stop request
  *   during this wins: the run then ends as a stopped one, and the stop
  *   sequence's own SIGTERM and SIGKILL deadline replace the hang's

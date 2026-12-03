@@ -803,11 +803,14 @@ static void check_hangs(sup *s, uint64_t now)
             logf_event(s, "child_hung", " name=%s pid=%ld "
                        "first_heartbeat_seen=%d valid=%" PRIu64
                        " malformed=%" PRIu64 " partial=%" PRIu64
-                       " pipe_open=%d deadline_ns=%" PRIu64, c->spec->name,
+                       " pipe_open=%d deadline_ns=%" PRIu64
+                       " detected_mono_ns=%" PRIu64
+                       " kill_due_mono_ns=%" PRIu64, c->spec->name,
                        (long)c->pid, c->hb_seen, c->hb_valid,
                        c->hb_malformed, c->hb_partial, c->hb_fd >= 0,
                        c->hb_seen ? s->t->hb_timeout_ns
-                                  : s->t->hb_first_ns);
+                                  : s->t->hb_first_ns,
+                       now, c->hung_kill_at_ns);
             if (kill(c->pid, SIGTERM) != 0 && errno != ESRCH) {
                 logf_event(s, "signal_failed", " name=%s pid=%ld signal=%d "
                            "errno=%d", c->spec->name, (long)c->pid, SIGTERM,

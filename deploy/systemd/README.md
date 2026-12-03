@@ -11,9 +11,9 @@ Michael installs and enables it on the Pi, which needs sudo.
 
 ## Before installing
 
-- PRs #27 → #28 → #29 → #31 and #32 must be merged and built on the Pi.
-  Without #27's recovery, the hub refuses an existing log, so it could not
-  start again after a reboot.
+- #32 and this PR (#33) must be merged and built on the Pi (#27 → #28 →
+  #29 → #31 are already on `main`). #27's recovery is what lets the hub
+  start again on its existing log after a reboot.
 - The repository must be at `/home/<user>/plant-monitor`, built with `make`.
 - `<user>` must be in the `i2c` group (`groups <user>`), so the captures can
   open `/dev/i2c-1` without root.

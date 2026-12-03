@@ -65,6 +65,17 @@ summaries clean.
 - **A flaky descriptor check.** The fd count in `test_hb_silent` was taken while a spawn's report pipe could be open, or the read end already closed. The mutation run exposed this: two unrelated mutations were "killed" by it. It now measures in a steady state (just after a run's first heartbeat) in runs 1 and 3, and waits for the third hung **exit** before stopping.
 - **A missing negative check.** Removing the 10-line cap on malformed logging survived mutation. `test_hb_malformed` now runs its child once (`:once`) and requires exactly 10 lines.
 
+- **A timing assertion that failed under Valgrind (found after the
+  commit, while checking the merge of #32's fixes).** `test_hb_kill`
+  required SIGKILL at least 300 ms after the `child_hung` line's
+  `mono_ns`. The code counts the stop timeout from the detection time,
+  and the line's `mono_ns` is read later, when the line is written. Under
+  Valgrind that gap made a correct kill look early (`make memcheck`
+  aborted once at that assertion). **Fixed:** `child_hung` now logs
+  `detected_mono_ns` and `kill_due_mono_ns`. The test requires the kill
+  deadline to be exactly detection + 300 ms, and the SIGKILL to come at
+  or after it (and within 300 ms).
+
 ## Round 2: the capture sender and the round 1 fixes
 
 **Reviewer:** a new fresh-context subagent, with the same safety rules. It

@@ -2208,7 +2208,10 @@ static void test_hb_never(void)
 }
 
 /* test_hb_kill: a hung child that ignores SIGTERM gets SIGKILL after its
- * group's stop timeout (300 ms here), and still ends as "hung". */
+ * group's stop timeout (300 ms here), and still ends as "hung". The
+ * timeout runs from the detection time the hung line logs
+ * (detected_mono_ns); the line's own mono_ns is read later, when it is
+ * written, which under Valgrind can be well after detection. */
 static void test_hb_kill(void)
 {
     ctx c;
@@ -2216,7 +2219,10 @@ static void test_hb_kill(void)
     supervisor_timing t;
     char a_ev[PATH_CAP];
     uint64_t hung_ns;
+    uint64_t detected_ns;
+    uint64_t kill_due_ns;
     uint64_t kill_ns;
+    char line[1024];
     pid_t p;
 
     ctx_open(&c);
@@ -2232,9 +2238,15 @@ static void test_hb_kill(void)
                       "signal=9 * end=hung", 1, WAIT_MS));
     expect_clean_exit(&c, stop_sup(p));
     hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(nth_line(c.log, "event=child_hung * name=a ", NULL, 1, line,
+                    sizeof line));
+    detected_ns = field(line, " detected_mono_ns=");
+    kill_due_ns = field(line, " kill_due_mono_ns=");
+    assert(detected_ns <= hung_ns);
+    assert(kill_due_ns == detected_ns + 300 * MS);
     kill_ns = line_ns(c.log, "event=child_kill * name=a ", "reason=hung", 1);
-    assert(kill_ns >= hung_ns + 300 * MS);
-    assert(kill_ns <= hung_ns + 300 * MS + 300 * MS);
+    assert(kill_ns >= kill_due_ns);
+    assert(kill_ns <= kill_due_ns + 300 * MS);
     assert(count_lines(a_ev, "term ", NULL) == 0);
     ctx_close(&c);
 }
