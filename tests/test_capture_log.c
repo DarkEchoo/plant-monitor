@@ -223,7 +223,8 @@ static void test_heartbeat_line(void)
 {
     static const char expected[] =
         "SIMULATED sensor=soil event=heartbeat tick=7 "
-        "scheduled_mono_ns=75000000000 state=DEGRADED last_seq=2 "
+        "scheduled_mono_ns=75000000000 mono_ns=75001000000 "
+        "state=DEGRADED last_seq=2 "
         "consecutive_failures=2 attempts=2 failures=2 missed_ticks=1 "
         "next_attempt_tick=12 initialized=0\n";
     capture_heartbeat h;
@@ -242,7 +243,7 @@ static void test_heartbeat_line(void)
     h.failures = 2;
     h.missed_ticks = 1;
     h.next_attempt_tick = 12;
-    assert(capture_log_heartbeat(f, &h) == 0);
+    assert(capture_log_heartbeat(f, &h, INT64_C(75001000000), 0) == 0);
     read_back(f, text, sizeof text);
     assert(strcmp(text, expected) == 0);
 }
@@ -262,21 +263,23 @@ static void test_exit_lines(void)
     o.exit = CAPTURE_EXIT_STOPPED;
     o.close_attempted = 1;
     f = open_tmp();
-    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o) == 0);
+    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o,
+                            INT64_C(90000000000), 0) == 0);
     read_back(f, text, sizeof text);
     assert(strcmp(text, "LIVE sensor=light event=exit result=STOPPED "
-                        "errno=0 open=OK open_errno=0 cleanup_errno=0 "
-                        "close=OK close_errno=0\n") == 0);
+                        "errno=0 mono_ns=90000000000 open=OK open_errno=0 "
+                        "cleanup_errno=0 close=OK close_errno=0\n") == 0);
 
     /* No open was attempted (USAGE, or a clock or sink failure first):
      * the zeroed open result must not read as a successful open. */
     memset(&o, 0, sizeof o);
     o.exit = CAPTURE_EXIT_USAGE;
     f = open_tmp();
-    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o) == 0);
+    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o, 1, 0) == 0);
     read_back(f, text, sizeof text);
     assert(strcmp(text, "LIVE sensor=light event=exit result=USAGE "
-                        "errno=0 open=not_attempted open_errno=none "
+                        "errno=0 mono_ns=1 open=not_attempted "
+                        "open_errno=none "
                         "cleanup_errno=none close=not_attempted "
                         "close_errno=none\n") == 0);
 
@@ -284,7 +287,7 @@ static void test_exit_lines(void)
     o.exit = CAPTURE_EXIT_CLOCK_FAILED;
     o.exit_errno = EINVAL;
     f = open_tmp();
-    assert(capture_log_exit(f, CAPTURE_SENSOR_SOIL, 1, &o) == 0);
+    assert(capture_log_exit(f, CAPTURE_SENSOR_SOIL, 1, &o, 1, 0) == 0);
     read_back(f, text, sizeof text);
     assert(strstr(text, " result=CLOCK_FAILED errno=22 errno_text=\"") !=
            NULL);
@@ -297,7 +300,7 @@ static void test_exit_lines(void)
     o.open_io.os_errno = ENOENT;
     o.open_cleanup_errno = EIO;
     f = open_tmp();
-    assert(capture_log_exit(f, CAPTURE_SENSOR_SOIL, 1, &o) == 0);
+    assert(capture_log_exit(f, CAPTURE_SENSOR_SOIL, 1, &o, 1, 0) == 0);
     read_back(f, text, sizeof text);
     assert(strstr(text, "SIMULATED sensor=soil event=exit "
                         "result=OPEN_FAILED errno=2 errno_text=\"") == text);
@@ -311,11 +314,58 @@ static void test_exit_lines(void)
     o.close_io.status = I2C_STATUS_OS_ERROR;
     o.close_io.os_errno = EIO;
     f = open_tmp();
-    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o) == 0);
+    assert(capture_log_exit(f, CAPTURE_SENSOR_LIGHT, 0, &o, 1, 0) == 0);
     read_back(f, text, sizeof text);
     assert(strstr(text, " result=SINK_FAILED errno=32 errno_text=") != NULL);
     assert(strstr(text, " open=OK ") != NULL);   /* close was attempted */
     assert(strstr(text, " close=OS_ERROR close_errno=5\n") != NULL);
+}
+
+/*
+ * test_clock_failure_lines: a failed clock read prints mono_ns=none and
+ * the caller's errno at the end of the line, never a time. The mono_ns
+ * passed in is a sentinel that must not appear.
+ */
+static void test_clock_failure_lines(void)
+{
+    capture_heartbeat h;
+    capture_outcome o;
+    FILE *f;
+    char text[OUT_MAX];
+    char tail[64];
+
+    memset(&h, 0, sizeof h);
+    h.sensor = CAPTURE_SENSOR_LIGHT;
+    h.tick = 3;
+    h.scheduled_mono_ns = INT64_C(35000000000);
+    f = open_tmp();
+    assert(capture_log_heartbeat(f, &h, INT64_C(424242), ENOSYS) == 0);
+    read_back(f, text, sizeof text);
+    assert(snprintf(tail, sizeof tail, " initialized=0 mono_errno=%d\n",
+                    ENOSYS) > 0);
+    assert(strstr(text, "LIVE sensor=light event=heartbeat tick=3 "
+                        "scheduled_mono_ns=35000000000 mono_ns=none "
+                        "state=STARTING ") == text);
+    assert(strlen(text) > strlen(tail) &&
+           strcmp(text + strlen(text) - strlen(tail), tail) == 0);
+    assert(strstr(text, "424242") == NULL);
+
+    memset(&o, 0, sizeof o);
+    o.exit = CAPTURE_EXIT_SINK_FAILED;
+    o.exit_errno = EPIPE;
+    o.close_attempted = 1;
+    f = open_tmp();
+    assert(capture_log_exit(f, CAPTURE_SENSOR_SOIL, 1, &o, INT64_C(424242),
+                            EINVAL) == 0);
+    read_back(f, text, sizeof text);
+    assert(strstr(text, "SIMULATED sensor=soil event=exit "
+                        "result=SINK_FAILED errno=32 errno_text=\"") == text);
+    assert(strstr(text, "\" mono_ns=none open=OK ") != NULL);
+    assert(snprintf(tail, sizeof tail,
+                    " close=OK close_errno=0 mono_errno=%d\n", EINVAL) > 0);
+    assert(strlen(text) > strlen(tail) &&
+           strcmp(text + strlen(text) - strlen(tail), tail) == 0);
+    assert(strstr(text, "424242") == NULL);
 }
 
 /*
@@ -343,9 +393,15 @@ static void test_write_failure(void)
     memset(&o, 0, sizeof o);
     assert(capture_log_sample(full, &s) == EIO);
     clearerr(full);
-    assert(capture_log_heartbeat(full, &h) == EIO);
+    assert(capture_log_heartbeat(full, &h, 1, 0) == EIO);
     clearerr(full);
-    assert(capture_log_exit(full, CAPTURE_SENSOR_LIGHT, 0, &o) == EIO);
+    assert(capture_log_exit(full, CAPTURE_SENSOR_LIGHT, 0, &o, 1, 0) == EIO);
+    /* A clock failure does not hide a write failure. */
+    clearerr(full);
+    assert(capture_log_heartbeat(full, &h, 0, ENOSYS) == EIO);
+    clearerr(full);
+    assert(capture_log_exit(full, CAPTURE_SENSOR_LIGHT, 0, &o, 0,
+                            ENOSYS) == EIO);
     (void)fclose(full);
 }
 
@@ -366,6 +422,7 @@ int main(void)
     test_unexpected_values();
     test_heartbeat_line();
     test_exit_lines();
+    test_clock_failure_lines();
     test_write_failure();
     test_names();
 

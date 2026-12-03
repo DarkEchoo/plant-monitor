@@ -247,6 +247,12 @@ typedef struct {
     size_t step_count;
     i2c_mock mock;
     int64_t now_ns;
+    int clock_errno;                   /* nonzero: every read fails */
+    unsigned clock_reads;              /* every call, failed or not */
+    unsigned fail_read;                /* nonzero: only this read (1-based
+                                          in clock_reads) fails, with
+                                          one_read_errno */
+    int one_read_errno;
     unsigned heartbeats;
     unsigned stop_after_heartbeats;
     capture_store *store;
@@ -321,6 +327,13 @@ static int fake_read_clock(void *ctx, capture_clock clock,
     fake *f = ctx;
     int64_t ns = f->now_ns;
 
+    f->clock_reads++;
+    if (f->clock_errno != 0) {
+        return f->clock_errno;
+    }
+    if (f->fail_read != 0 && f->clock_reads == f->fail_read) {
+        return f->one_read_errno;
+    }
     f->now_ns += CLOCK_STEP_NS;
     if (clock == CAPTURE_CLOCK_WALL) {
         ns += WALL_OFFSET_NS;
@@ -807,6 +820,175 @@ static void test_missing_dir(void)
     remove_temp();
 }
 
+/* heartbeat_at: a STARTING SIMULATED light heartbeat for tick. */
+static capture_heartbeat heartbeat_at(uint64_t tick)
+{
+    capture_heartbeat h;
+
+    memset(&h, 0, sizeof h);
+    h.sensor = CAPTURE_SENSOR_LIGHT;
+    h.is_simulated = 1;
+    h.tick = tick;
+    h.scheduled_mono_ns = ANCHOR_NS + (int64_t)tick *
+                                      CAPTURE_PROPOSED_TICK_PERIOD_NS;
+    return h;
+}
+
+/*
+ * test_heartbeat_times: the heartbeat line carries the store's monotonic
+ * read; a failed read with nothing buffered is logged as mono_ns=none
+ * plus the errno and is not fatal. With a record buffered the clock is
+ * read a second time, after the line, for the flush (as before the line
+ * had a time); that read's failure stays fatal (flush_clock) and the
+ * record stays buffered until close.
+ */
+static void test_heartbeat_times(void)
+{
+    static fake f;
+    static capture_store st;
+    capture_env env = {fake_open, fake_read_clock, fake_sleep_until,
+                       fake_trust, fake_stop, NULL, 1};
+    storage_record recs[MAX_FILE_RECORDS];
+    capture_heartbeat h;
+    capture_sample s = base_sample();
+    char text[LOG_CAP];
+    char expect[128];
+    capture_config cfg;
+    FILE *log = tmpfile();
+    long pos;
+
+    assert(log != NULL);
+    make_temp_dir();
+    memset(&f, 0, sizeof f);
+    f.now_ns = ANCHOR_NS;
+    env.ctx = &f;
+    capture_config_proposed(&cfg, CAPTURE_SENSOR_LIGHT, 1, 0x23);
+    assert(capture_store_open(&st, log, temp_dir, &cfg, &env) == 0);
+    assert(st.writer.buffered_records == 0);
+
+    /* Success: the line has the time read at the heartbeat. */
+    f.now_ns = ANCHOR_NS + 10 * SEC + 7;
+    h = heartbeat_at(1);
+    pos = ftell(log);
+    assert(pos >= 0);
+    f.clock_reads = 0;
+    assert(capture_store_emit_heartbeat(&st, &h) == 0);
+    assert(f.clock_reads == 1);
+    assert(f.now_ns == ANCHOR_NS + 10 * SEC + 7 + CLOCK_STEP_NS);
+    read_log(log, text, sizeof text);
+    assert(strcmp(text + pos,
+                  "SIMULATED sensor=light event=heartbeat tick=1 "
+                  "scheduled_mono_ns=15000000000 mono_ns=15000000007 "
+                  "state=STARTING last_seq=0 consecutive_failures=0 "
+                  "attempts=0 failures=0 missed_ticks=0 "
+                  "next_attempt_tick=0 initialized=0\n") == 0);
+
+    /* Nothing buffered: a failed read is logged, not fatal. */
+    f.clock_errno = ENOSYS;
+    h = heartbeat_at(2);
+    assert(fseek(log, 0, SEEK_END) == 0);
+    pos = ftell(log);
+    assert(pos >= 0);
+    f.clock_reads = 0;
+    assert(capture_store_emit_heartbeat(&st, &h) == 0);
+    assert(f.clock_reads == 1);
+    read_log(log, text, sizeof text);
+    assert(snprintf(expect, sizeof expect,
+                    "SIMULATED sensor=light event=heartbeat tick=2 "
+                    "scheduled_mono_ns=25000000000 mono_ns=none ") > 0);
+    assert(strncmp(text + pos, expect, strlen(expect)) == 0);
+    assert(snprintf(expect, sizeof expect, " initialized=0 mono_errno=%d\n",
+                    ENOSYS) > 0);
+    assert(strlen(text) > strlen(expect) &&
+           strcmp(text + strlen(text) - strlen(expect), expect) == 0);
+    assert(strstr(text + pos, "store_error") == NULL);
+
+    /* One record buffered: the flush needs the time, so it is fatal. */
+    f.clock_errno = 0;
+    s.mono_ns = f.now_ns;
+    s.wall_ns = WALL_OFFSET_NS + f.now_ns;
+    assert(capture_store_emit_sample(&st, &s) == 0);
+    assert(st.writer.buffered_records == 1);
+
+    /* Buffered, clock fine: the line's read, then the flush's read. */
+    h = heartbeat_at(3);
+    f.clock_reads = 0;
+    assert(capture_store_emit_heartbeat(&st, &h) == 0);
+    assert(f.clock_reads == 2);
+    assert(st.writer.buffered_records == 1);   /* not yet due */
+
+    f.clock_errno = EINVAL;
+    h = heartbeat_at(4);
+    assert(fseek(log, 0, SEEK_END) == 0);
+    pos = ftell(log);
+    assert(pos >= 0);
+    f.clock_reads = 0;
+    assert(capture_store_emit_heartbeat(&st, &h) == EINVAL);
+    assert(f.clock_reads == 2);
+    assert(st.writer.buffered_records == 1);
+    read_log(log, text, sizeof text);
+    assert(snprintf(expect, sizeof expect,
+                    " initialized=0 mono_errno=%d\n", EINVAL) > 0);
+    assert(strstr(text + pos, "event=heartbeat tick=4 "
+                              "scheduled_mono_ns=45000000000 mono_ns=none ")
+           != NULL);
+    assert(strstr(text + pos, expect) != NULL);
+    assert(snprintf(expect, sizeof expect,
+                    "event=store_error storage=temporary-per-sensor "
+                    "op=flush_clock result=CLOCK errno=%d ", EINVAL) > 0);
+    assert(strstr(text + pos, expect) != NULL);
+    assert_every_line_simulated(text);
+
+    /* Independent: the line's read fails, the flush's read succeeds, so
+     * the heartbeat is not fatal and the line has no time. */
+    f.clock_errno = 0;
+    h = heartbeat_at(5);
+    assert(fseek(log, 0, SEEK_END) == 0);
+    pos = ftell(log);
+    assert(pos >= 0);
+    f.clock_reads = 0;
+    f.fail_read = 1;
+    f.one_read_errno = ENOSYS;
+    assert(capture_store_emit_heartbeat(&st, &h) == 0);
+    assert(f.clock_reads == 2);
+    read_log(log, text, sizeof text);
+    assert(strstr(text + pos, "tick=5 scheduled_mono_ns=55000000000 "
+                              "mono_ns=none ") != NULL);
+    assert(snprintf(expect, sizeof expect, " mono_errno=%d\n", ENOSYS) > 0);
+    assert(strstr(text + pos, expect) != NULL);
+    assert(strstr(text + pos, "store_error") == NULL);
+
+    /* Independent: the line's read succeeds (a time is printed), the
+     * flush's read fails, so the heartbeat is still fatal. */
+    h = heartbeat_at(6);
+    assert(fseek(log, 0, SEEK_END) == 0);
+    pos = ftell(log);
+    assert(pos >= 0);
+    f.now_ns = ANCHOR_NS + 60 * SEC + 3;
+    f.clock_reads = 0;
+    f.fail_read = 2;
+    f.one_read_errno = EINVAL;
+    assert(capture_store_emit_heartbeat(&st, &h) == EINVAL);
+    assert(f.clock_reads == 2);
+    assert(st.writer.buffered_records == 1);
+    read_log(log, text, sizeof text);
+    assert(strstr(text + pos, "tick=6 scheduled_mono_ns=65000000000 "
+                              "mono_ns=65000000003 state=") != NULL);
+    assert(strstr(text + pos, " mono_errno=") == NULL);
+    assert(snprintf(expect, sizeof expect,
+                    "op=flush_clock result=CLOCK errno=%d ", EINVAL) > 0);
+    assert(strstr(text + pos, expect) != NULL);
+    f.fail_read = 0;
+
+    /* Close still stores the buffered record. */
+    f.clock_errno = 0;
+    assert(capture_store_close(&st) == 0);
+    assert(read_records(CAPTURE_SENSOR_LIGHT, recs, COUNT_OF(recs)) == 2);
+    assert(recs[1].source_sequence == 7);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
 /* main: run every test; abort on the first failure. */
 int main(void)
 {
@@ -824,6 +1006,7 @@ int main(void)
     test_shared_dir_separate_files();
     test_close_with_broken_log();
     test_missing_dir();
+    test_heartbeat_times();
 
     puts("SIMULATED capture store tests passed (scripted mock, fake clock; "
          "real files in a temporary directory; no sensor hardware or "

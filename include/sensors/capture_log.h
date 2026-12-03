@@ -3,6 +3,7 @@
 
 #include "sensors/capture.h"
 
+#include <stdint.h>
 #include <stdio.h>
 
 /*
@@ -19,9 +20,21 @@
  *   transferred lengths for a short transfer (docs/design.md keeps those
  *   out of the record), the rejected value, both timestamps (none plus
  *   the errno when unavailable) and the clock trust.
- * - heartbeat: the capture_heartbeat fields.
- * - exit: the exit reason and errno (with errno_text), and the open and
- *   close results, or not_attempted.
+ * - heartbeat: the capture_heartbeat fields, and mono_ns, the
+ *   CLOCK_MONOTONIC time the caller read just BEFORE writing this line
+ *   (not the scheduled deadline, and not proof of when the write
+ *   finished; a blocked write makes the line later than mono_ns).
+ * - exit: the exit reason and errno (with errno_text), mono_ns read
+ *   before writing, as for a heartbeat, and the open and close results,
+ *   or not_attempted.
+ *
+ * Heartbeat and exit times follow the sample convention: the caller
+ * passes mono_ns and mono_errno; mono_errno 0 prints mono_ns=<ns>, any
+ * other value prints mono_ns=none and, at the end of the line,
+ * mono_errno=<errno>. A failed clock read is never printed as a time.
+ * mono_ns is printed as given, so callers pass only a validated read.
+ * The errno is the caller's: capture_store reports a bad clock value as
+ * EOVERFLOW, capture_read_clock_ns as EINVAL or ERANGE.
  *
  * Out-of-range enums print UNKNOWN (phase, unit) or INVALID (clock
  * trust), never a real value; a missing stage name prints stage=none.
@@ -34,10 +47,12 @@
 
 int capture_log_sample(FILE *out, const capture_sample *sample);
 
-int capture_log_heartbeat(FILE *out, const capture_heartbeat *heartbeat);
+int capture_log_heartbeat(FILE *out, const capture_heartbeat *heartbeat,
+                          int64_t mono_ns, int mono_errno);
 
 int capture_log_exit(FILE *out, capture_sensor sensor, int is_simulated,
-                     const capture_outcome *outcome);
+                     const capture_outcome *outcome, int64_t mono_ns,
+                     int mono_errno);
 
 /* Stable text: "light" or "soil" ("unknown" otherwise). */
 const char *capture_sensor_name(capture_sensor sensor);

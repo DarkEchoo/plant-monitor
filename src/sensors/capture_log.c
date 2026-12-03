@@ -153,19 +153,30 @@ int capture_log_sample(FILE *out, const capture_sample *s)
     return finish(out);
 }
 
-/* capture_log_heartbeat: one line per heartbeat (a log, not a protocol). */
-int capture_log_heartbeat(FILE *out, const capture_heartbeat *h)
+/*
+ * capture_log_heartbeat: one line per heartbeat (a log, not a protocol),
+ * with the caller's monotonic time or its clock error.
+ */
+int capture_log_heartbeat(FILE *out, const capture_heartbeat *h,
+                          int64_t mono_ns, int mono_errno)
 {
     fprintf(out, "%s sensor=%s event=heartbeat tick=%" PRIu64
-                 " scheduled_mono_ns=%" PRId64 " state=%s last_seq=%" PRIu32
+                 " scheduled_mono_ns=%" PRId64,
+            label(h->is_simulated), capture_sensor_name(h->sensor), h->tick,
+            h->scheduled_mono_ns);
+    print_ns(out, "mono_ns", mono_errno, mono_ns);
+    fprintf(out, " state=%s last_seq=%" PRIu32
                  " consecutive_failures=%" PRIu32 " attempts=%" PRIu64
                  " failures=%" PRIu64 " missed_ticks=%" PRIu64
-                 " next_attempt_tick=%" PRIu64 " initialized=%d\n",
-            label(h->is_simulated), capture_sensor_name(h->sensor), h->tick,
-            h->scheduled_mono_ns, capture_state_name(h->state),
-            h->last_sequence, h->consecutive_failures, h->attempts,
-            h->failures, h->missed_ticks, h->next_attempt_tick,
+                 " next_attempt_tick=%" PRIu64 " initialized=%d",
+            capture_state_name(h->state), h->last_sequence,
+            h->consecutive_failures, h->attempts, h->failures,
+            h->missed_ticks, h->next_attempt_tick,
             h->sensor_initialized != 0);
+    if (mono_errno != 0) {
+        fprintf(out, " mono_errno=%d", mono_errno);
+    }
+    fputc('\n', out);
     return finish(out);
 }
 
@@ -175,14 +186,17 @@ int capture_log_heartbeat(FILE *out, const capture_heartbeat *h)
  * mean the open succeeded. A successful open is always followed by a
  * close attempt; a failed one leaves a non-OK result; otherwise no open
  * was attempted (USAGE, or a clock, sink or stop exit before the open).
+ * mono_ns is the caller's monotonic time, or none with mono_errno.
  */
 int capture_log_exit(FILE *out, capture_sensor sensor, int is_simulated,
-                     const capture_outcome *o)
+                     const capture_outcome *o, int64_t mono_ns,
+                     int mono_errno)
 {
     fprintf(out, "%s sensor=%s event=exit result=%s",
             label(is_simulated), capture_sensor_name(sensor),
             capture_exit_name(o->exit));
     print_errno(out, "errno", o->exit_errno);
+    print_ns(out, "mono_ns", mono_errno, mono_ns);
     if (o->close_attempted || o->open_io.status != I2C_STATUS_OK) {
         fprintf(out, " open=%s open_errno=%d cleanup_errno=%d",
                 i2c_status_name(o->open_io.status), o->open_io.os_errno,
@@ -191,10 +205,14 @@ int capture_log_exit(FILE *out, capture_sensor sensor, int is_simulated,
         fputs(" open=not_attempted open_errno=none cleanup_errno=none", out);
     }
     if (o->close_attempted) {
-        fprintf(out, " close=%s close_errno=%d\n",
+        fprintf(out, " close=%s close_errno=%d",
                 i2c_status_name(o->close_io.status), o->close_io.os_errno);
     } else {
-        fputs(" close=not_attempted close_errno=none\n", out);
+        fputs(" close=not_attempted close_errno=none", out);
     }
+    if (mono_errno != 0) {
+        fprintf(out, " mono_errno=%d", mono_errno);
+    }
+    fputc('\n', out);
     return finish(out);
 }
