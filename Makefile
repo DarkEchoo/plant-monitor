@@ -97,11 +97,24 @@ CAPTURE_SOCKET_HDRS := include/capture_socket.h src/capture_socket_sys.h \
 CAPTURE_PROG_SRCS += src/capture_socket.c src/ipc/wire.c
 CAPTURE_PROG_HDRS += include/capture_socket.h src/capture_socket_sys.h \
 	include/ipc/wire.h
+# soak recorder: observes the processes and their logs for the 48-hour
+# test (docs/design.md, "48-hour test records"). The Linux test and the
+# program use the real /proc and sigtimedwait.
+SOAK_PARSE_TEST_TARGET := $(BUILD_DIR)/test_soak_parse
+SOAK_PARSE_SRCS := src/soak/proc_sample.c src/soak/event_tail.c
+SOAK_PARSE_HDRS := include/soak/proc_sample.h include/soak/event_tail.h
+SOAK_TEST_TARGET := $(BUILD_DIR)/test_soak_recorder
+SOAK_SRCS := src/soak/recorder.c src/soak/recorder_args.c $(SOAK_PARSE_SRCS)
+SOAK_HDRS := include/soak/recorder.h include/soak/recorder_args.h \
+	src/soak/recorder_sys.h $(SOAK_PARSE_HDRS)
+SOAK_LINUX_TEST_TARGET := $(BUILD_DIR)/test_soak_linux
+SOAK_LINUX_SRCS := src/soak/recorder_linux.c $(SOAK_SRCS)
+SOAK_PROG_TARGET := $(BUILD_DIR)/plant-soak-recorder
 
 .PHONY: all test asan memcheck clean
 
 all: $(TARGET) $(DIAG_TARGET) $(CAPTURE_PROG_TARGET) $(DUMP_TARGET) \
-	$(HUB_PROG_TARGET)
+	$(HUB_PROG_TARGET) $(SOAK_PROG_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -191,6 +204,26 @@ $(CAPTURE_SOCKET_TEST_TARGET): tests/test_capture_socket.c \
 	$(CC) $(CFLAGS) tests/test_capture_socket.c $(CAPTURE_SOCKET_SRCS) \
 		-o $(CAPTURE_SOCKET_TEST_TARGET)
 
+$(SOAK_PARSE_TEST_TARGET): tests/test_soak_parse.c $(SOAK_PARSE_SRCS) \
+	$(SOAK_PARSE_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_parse.c $(SOAK_PARSE_SRCS) \
+		-o $(SOAK_PARSE_TEST_TARGET)
+
+$(SOAK_TEST_TARGET): tests/test_soak_recorder.c $(SOAK_SRCS) $(SOAK_HDRS) \
+	| $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_recorder.c $(SOAK_SRCS) \
+		-o $(SOAK_TEST_TARGET)
+
+$(SOAK_LINUX_TEST_TARGET): tests/test_soak_linux.c $(SOAK_LINUX_SRCS) \
+	$(SOAK_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_linux.c $(SOAK_LINUX_SRCS) \
+		-o $(SOAK_LINUX_TEST_TARGET)
+
+$(SOAK_PROG_TARGET): src/soak_recorder_main.c $(SOAK_LINUX_SRCS) \
+	$(SOAK_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/soak_recorder_main.c $(SOAK_LINUX_SRCS) \
+		-o $(SOAK_PROG_TARGET)
+
 $(LOG_TEST_TARGET): tests/test_storage_log.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_storage_log.c $(LOG_SRCS) -o $(LOG_TEST_TARGET)
 
@@ -204,7 +237,8 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
 	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
-	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET)
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
+	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
 	./$(LINUX_TEST_TARGET)
@@ -223,6 +257,9 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(HUB_TEST_TARGET)
 	./$(HUB_LINUX_TEST_TARGET)
 	./$(CAPTURE_SOCKET_TEST_TARGET)
+	./$(SOAK_PARSE_TEST_TARGET)
+	./$(SOAK_TEST_TARGET)
+	./$(SOAK_LINUX_TEST_TARGET)
 
 ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-fno-omit-frame-pointer -g
@@ -237,7 +274,8 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
 	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
 	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
-	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET)
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
+	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TRANSPORT_TEST_TARGET) && \
@@ -256,7 +294,10 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(WIRE_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_LINUX_TEST_TARGET) && \
-		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_SOCKET_TEST_TARGET); \
+		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_SOCKET_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_PARSE_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_LINUX_TEST_TARGET); \
 	else \
 		echo "valgrind is not installed"; exit 1; \
 	fi
