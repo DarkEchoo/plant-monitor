@@ -102,6 +102,36 @@ below.
 | R2-N5 | Lines over 79 characters. | **Fixed**, except the unit's `ExecStart` continuation line. |
 | R2-M | Removing the `capture_hb_pipe_prepare_fd` call from `capture_main` survives, because the supervisor already sets O_NONBLOCK. | **Kept.** It guards hand runs only; the reviewer checked both refusals by hand (exit 1). |
 
+## Test-environment fix: the suite under `nohup` (separate from the deadline fix)
+
+**Not a supervisor bug, and production code is unchanged.** One check run
+was started with `nohup setsid ...` so that it would survive a dropped SSH
+session. `nohup` sets SIGHUP to ignored, and every child inherits that.
+The supervisor deliberately keeps an inherited ignored SIGHUP (that is how
+it runs under `nohup`), but the test's supervisor process P never set
+SIGHUP itself, so `test_sighup`'s stop case depended on how the suite was
+launched: its SIGHUP did not stop P, and the test aborted at
+`tests/test_supervisor_linux.c:1431` in `make test`, `make asan` and
+`make memcheck`. Confirmed with the same binary: it failed under `nohup`
+and passed when run plainly.
+
+**Fixed in the tests only:**
+- `p_signal_start` (in `start_sup`, before P runs the supervisor) sets a
+  controlled signal state: SIGHUP to SIG_DFL (SIG_IGN only when a test
+  asks for it), SIGINT, SIGTERM, SIGCHLD and SIGPIPE to SIG_DFL, and an
+  explicit mask (empty, or only SIGTERM for
+  `test_term_blocked_at_start`).
+- `test_sighup` is split: `test_sighup_stop` (SIG_DFL start, SIGHUP is an
+  ordered stop) and `test_sighup_inherited_ignore` (P starts with SIG_IGN,
+  as under `nohup`, and keeps supervising after SIGHUP).
+- **Other inherited-signal assumptions checked:** the supervisor installs
+  its own SIGINT, SIGTERM, SIGCHLD and SIGPIPE handlers and resets them
+  for its children, so inherited dispositions of those did not matter.
+  The signal mask did: a child gets the supervisor's inherited mask minus
+  SIGTERM, so a suite launched with SIGINT or SIGCHLD blocked would have
+  failed the fake child's `blocked=` report. That is now controlled too.
+- Nothing is skipped under `nohup`.
+
 ## Mutation testing of the supervisor side (desktop, scratch copies)
 
 Each mutation changes one rule in `src/supervisor/supervisor_linux.c`, and

@@ -256,3 +256,9 @@ bug that you caught.
   - **Michael:** the hub sender; the `docs/design.md` wording; installing the unit.
   - **Not claimed:** no Pi, live-sensor or soak result.
 - **Transcripts:** the raw session and reviewer transcripts are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed**, because the session metadata contains my personal email and this repository is public.
+- **After the first commit (`2f2e17d`) and #33, same day:**
+  - **Prompts (summarized):** commit and push the heartbeat work; open it as a draft PR on top of #32; fix Michael's Makefile conflict and the outdated hub instructions on #32, and carry them into this branch; reply to Michael. After two SSH timeouts: resume from the saved state without duplicates. Then make the tests pass both normally and under `nohup`.
+  - **#32:** `main` (#27–#31) merged into `jesse/supervisor-core`, keeping every Makefile line from both sides; the hub `:once` text updated now that recovery is merged. Both are merged into this branch.
+  - **Heartbeat deadline fix:** `test_hb_kill` aborted once under Valgrind. The SIGKILL timeout runs from the detection time, but the test measured from the `child_hung` line's later write time. `child_hung` now logs `detected_mono_ns` and `kill_due_mono_ns`, and the test checks against them exactly.
+  - **Test-environment fix, separate:** a check run started under `nohup` failed `test_sighup`, because P inherited SIGHUP as ignored, which the supervisor keeps by design. The tests now give P a controlled signal state (`p_signal_start`), and the SIGHUP test is split into a stop case (SIG_DFL) and an inherited-ignore case (SIG_IGN). Production code is unchanged, and nothing is skipped.
+  - Details and results: `docs/reviews/M4-supervisor-heartbeat-agent-review.md`.

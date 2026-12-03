@@ -101,7 +101,8 @@ Record the commands, output and times in `docs/hardware-acceptance.md`, and
 label every result LIVE (real sensors) or SIMULATED.
 
 1. **Build:** after all merges, `make`, `make test`, `make asan` and
-   `make memcheck` pass on the Pi.
+   `make memcheck` pass on the Pi. (The tests set their own signal state,
+   so they also pass under `nohup`; see the agent review.)
 2. **Supervisor with the real programs** (by hand, before the service):
    - SIGKILL each capture once: each restarts with backoff;
    - with `:once` removed for this test only, SIGKILL the hub once: it

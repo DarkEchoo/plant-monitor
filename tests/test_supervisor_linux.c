@@ -508,6 +508,40 @@ static int g_p_ignore_hup;
 /* Likewise: P starts with SIGTERM blocked. */
 static int g_p_block_term;
 
+/*
+ * p_signal_start: give P (the supervisor under test) a controlled signal
+ * state instead of whatever this test program inherited. SIGHUP is SIG_DFL
+ * (SIG_IGN if g_p_ignore_hup), SIGINT, SIGTERM, SIGCHLD and SIGPIPE are
+ * SIG_DFL, and the mask is empty (only SIGTERM if g_p_block_term). Without
+ * this, running the suite under nohup (SIGHUP inherited as ignored) or
+ * with signals blocked changed what the tests checked. Returns 0, or -1.
+ */
+static int p_signal_start(void)
+{
+    static const int dfl_signals[] = {SIGINT, SIGTERM, SIGCHLD, SIGPIPE};
+    struct sigaction sa;
+    sigset_t mask;
+    size_t i;
+
+    memset(&sa, 0, sizeof sa);
+    if (sigemptyset(&sa.sa_mask) != 0) {
+        return -1;
+    }
+    sa.sa_handler = SIG_DFL;
+    for (i = 0; i < sizeof dfl_signals / sizeof dfl_signals[0]; i++) {
+        if (sigaction(dfl_signals[i], &sa, NULL) != 0) {
+            return -1;
+        }
+    }
+    sa.sa_handler = g_p_ignore_hup ? SIG_IGN : SIG_DFL;
+    if (sigaction(SIGHUP, &sa, NULL) != 0 || sigemptyset(&mask) != 0 ||
+        (g_p_block_term && sigaddset(&mask, SIGTERM) != 0) ||
+        sigprocmask(SIG_SETMASK, &mask, NULL) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 #ifdef __linux__
 /* pkill_fake: SIGKILL every process whose events file is in c's folder
  * (only used when a test is about to fail). Returns how many. */
@@ -589,14 +623,10 @@ static pid_t start_sup(const ctx *c, const supervisor_options *o,
         int after;
         int rc;
 
-        sigset_t term;
 
         if (log == NULL || efd < 0 || dup2(efd, STDERR_FILENO) < 0 ||
             close(efd) != 0 || setpgid(0, 0) != 0 ||
-            (g_p_ignore_hup && signal(SIGHUP, SIG_IGN) == SIG_ERR) ||
-            sigemptyset(&term) != 0 || sigaddset(&term, SIGTERM) != 0 ||
-            (g_p_block_term &&
-             sigprocmask(SIG_BLOCK, &term, NULL) != 0)) {
+            p_signal_start() != 0) {
             _exit(80);
         }
 #ifdef __linux__
@@ -1411,9 +1441,10 @@ static void test_fatal_error(void)
     ctx_close(&c);
 }
 
-/* test_sighup: SIGHUP (the terminal closed) is an ordered stop; under
- * nohup (SIGHUP already ignored) it is ignored and supervision goes on. */
-static void test_sighup(void)
+/* test_sighup_stop: SIGHUP (the terminal closed) is an ordered stop.
+ * P starts with SIGHUP at SIG_DFL (p_signal_start), whatever this test
+ * program inherited, so this also passes when the suite runs under nohup. */
+static void test_sighup_stop(void)
 {
     ctx c;
     supervisor_options o;
@@ -1433,8 +1464,23 @@ static void test_sighup(void)
     assert(count_lines(c.log, "event=stop_requested", "signal=1") == 1);
     expect_ordered_stop(&c, l_ev, s_ev, h_ev);
     ctx_close(&c);
+}
+
+/* test_sighup_inherited_ignore: a supervisor that inherits SIGHUP as
+ * SIG_IGN (started under nohup) keeps ignoring it: supervision goes on. */
+static void test_sighup_inherited_ignore(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char l_ev[PATH_CAP];
+    char s_ev[PATH_CAP];
+    char h_ev[PATH_CAP];
+    int status;
+    pid_t p;
 
     ctx_open(&c);
+    fast_timing(&t);
     g_p_ignore_hup = 1;
     p = start_three(&c, &o, &t, l_ev, s_ev, h_ev);
     g_p_ignore_hup = 0;
@@ -2650,7 +2696,8 @@ int main(int argc, char **argv)
     test_once();
     test_wakeups_on_time();
     test_fatal_error();
-    test_sighup();
+    test_sighup_stop();
+    test_sighup_inherited_ignore();
     test_terminal_interrupt();
 #ifdef __linux__
     test_group_sigterm();
