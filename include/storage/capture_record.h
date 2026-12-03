@@ -14,8 +14,9 @@
  * - SIMULATED from the sample.
  * - CLOCK_UNTRUSTED unless the clock trust is TRUSTED (UNKNOWN counts as
  *   untrusted).
- * - TIME_UNAVAILABLE when either timestamp could not be read (or is
- *   negative, which a u64 cannot hold); that timestamp is stored as 0.
+ * - TIME_UNAVAILABLE when either timestamp could not be read, or is
+ *   negative (a u64 cannot hold it) or exactly 0 (wire v1 reserves 0 for
+ *   "missing"); that timestamp is stored as 0.
  * - sensor_value: the value when valid; when invalid, the soil
  *   rejected_value if there is one, else 0.
  * - i2c_status, failure_stage, os_errno: 0 for a valid record; otherwise

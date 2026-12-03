@@ -192,6 +192,25 @@ static void test_time_flags(void)
     s.clock_trust = CAPTURE_CLOCK_TRUST_UNKNOWN;
     storage_record_from_sample(&s, 6, &r);
     assert(r.flags & STORAGE_FLAG_CLOCK_UNTRUSTED);
+
+    /* A read of exactly 0 is stored as missing (wire v1: 0 means
+     * missing), for either clock. */
+    s = base_sample();
+    s.wall_ns = 0;
+    storage_record_from_sample(&s, 6, &r);
+    assert(r.wall_clock_ns == 0 && r.monotonic_ns == (uint64_t)(3 * SEC));
+    assert(r.flags & STORAGE_FLAG_TIME_UNAVAILABLE);
+
+    s = base_sample();
+    s.mono_ns = 0;
+    storage_record_from_sample(&s, 6, &r);
+    assert(r.monotonic_ns == 0 && (r.flags & STORAGE_FLAG_TIME_UNAVAILABLE));
+
+    s = base_sample();
+    s.mono_ns = 1;   /* the smallest real time is kept */
+    storage_record_from_sample(&s, 6, &r);
+    assert(r.monotonic_ns == 1);
+    assert((r.flags & STORAGE_FLAG_TIME_UNAVAILABLE) == 0);
 }
 
 /* test_start_record: type START, bytes 32-39 zero, flags from inputs. */
@@ -211,6 +230,13 @@ static void test_start_record(void)
     assert(r.flags == (STORAGE_FLAG_SIMULATED | STORAGE_FLAG_CLOCK_UNTRUSTED |
                        STORAGE_FLAG_TIME_UNAVAILABLE));
     assert(r.wall_clock_ns == 0);
+
+    /* START follows the same rule: a time of 0 is missing. */
+    storage_record_start(1, 0, 11, 0, 0, 0, CAPTURE_CLOCK_TRUSTED, &r);
+    assert(r.monotonic_ns == 0 && r.wall_clock_ns == 11);
+    assert(r.flags == STORAGE_FLAG_TIME_UNAVAILABLE);
+    storage_record_start(1, 0, 0, 0, 22, 0, CAPTURE_CLOCK_TRUSTED, &r);
+    assert(r.flags == STORAGE_FLAG_TIME_UNAVAILABLE);
 }
 
 /* ---- end to end: capture_run -> capture_store -> file ---- */
