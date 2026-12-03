@@ -355,6 +355,8 @@ static hub_status open_storage(hub_proc *p, FILE *log)
     start.mono_errno = read_ns(&p->env, CAPTURE_CLOCK_MONOTONIC,
                                &start.mono_ns);
     start.trust = p->env.check_clock_trust(p->env.ctx, &trust_err);
+    start.read_clock = mono_clock;
+    start.clock_ctx = p;
     return hub_open(&p->core, log, p->dir, p->core.simulated, &start, NULL);
 }
 
@@ -845,8 +847,8 @@ void hub_usage(FILE *out, const char *program)
             "DIR.\n"
             "\n"
             "  --data-dir DIR  an existing, private folder for the log,\n"
-            "                  the socket and the lock. Use a new folder\n"
-            "                  for every run until recovery exists.\n"
+            "                  the socket and the lock. A log already\n"
+            "                  there is recovered and continued.\n"
             "  --simulated     accept only SIMULATED readings (and write\n"
             "                  a SIMULATED- log); default LIVE only\n"
             "  --help          show this text\n"

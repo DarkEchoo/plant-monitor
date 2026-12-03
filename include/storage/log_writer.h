@@ -35,8 +35,8 @@
  * The writer does not log. Every result carries the failing stage and
  * errno so the caller (the hub) can log it.
  *
- * File naming, rotation, retention, and recovery are not part of this
- * writer.
+ * File naming, rotation and retention are not part of this writer.
+ * Recovery (storage/recovery.h) runs before the writer reopens a file.
  */
 
 #define STORAGE_LOG_BATCH_RECORDS 32
@@ -56,7 +56,12 @@ typedef enum {
     STORAGE_LOG_OS_ERROR,            /* a system call failed; see stage */
     STORAGE_LOG_FAILED,              /* an earlier write or sync failed */
     STORAGE_LOG_ALREADY_OPEN,        /* open on a writer that is open */
-    STORAGE_LOG_BAD_TAIL             /* last record unreadable; recover */
+    STORAGE_LOG_BAD_TAIL,            /* last record unreadable; recover */
+    /* Recovery refusals (storage/recovery.h); the file is unchanged. */
+    STORAGE_LOG_OUT_OF_PLACE,        /* a record's sequence is not
+                                        first_sequence + its index */
+    STORAGE_LOG_NO_VALID_RECORD,     /* a non-empty file with none valid */
+    STORAGE_LOG_DAMAGE_TOO_LONG      /* damaged end longer than one batch */
 } storage_log_status;
 
 /* The system call that failed, for STORAGE_LOG_OS_ERROR. */
@@ -70,7 +75,9 @@ typedef enum {
     STORAGE_LOG_STAGE_WRITE,
     STORAGE_LOG_STAGE_SYNC,
     STORAGE_LOG_STAGE_CLOSE_FILE,
-    STORAGE_LOG_STAGE_READ_TAIL
+    STORAGE_LOG_STAGE_READ_TAIL,
+    STORAGE_LOG_STAGE_READ,          /* recovery's scan */
+    STORAGE_LOG_STAGE_TRUNCATE       /* recovery's ftruncate */
 } storage_log_stage;
 
 typedef struct {

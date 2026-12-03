@@ -42,9 +42,10 @@ RECORD_TEST_TARGET := $(BUILD_DIR)/test_storage_record
 RECORD_SRCS := src/storage/record.c src/storage/crc32.c
 RECORD_HDRS := include/storage/record.h include/storage/crc32.h
 LOG_TEST_TARGET := $(BUILD_DIR)/test_storage_log
-LOG_SRCS := src/storage/log_writer.c $(RECORD_SRCS)
-LOG_HDRS := include/storage/log_writer.h src/storage/log_writer_sys.h \
-	$(RECORD_HDRS)
+LOG_SRCS := src/storage/log_writer.c src/storage/recovery.c $(RECORD_SRCS)
+LOG_HDRS := include/storage/log_writer.h include/storage/recovery.h \
+	src/storage/log_writer_sys.h $(RECORD_HDRS)
+RECOVERY_TEST_TARGET := $(BUILD_DIR)/test_storage_recovery
 # capture -> storage: TEMPORARY per-sensor integration until the hub exists.
 CAPTURE_STORE_TEST_TARGET := $(BUILD_DIR)/test_capture_store
 CAPTURE_STORE_SRCS := src/capture_store.c src/storage/capture_record.c \
@@ -63,8 +64,9 @@ DUMP_TARGET := $(BUILD_DIR)/storage-dump
 # hub core: the one writer of the shared log (no socket, clock or signal).
 HUB_TEST_TARGET := $(BUILD_DIR)/test_hub
 HUB_SRCS := src/hub/hub.c src/ipc/wire.c src/storage/capture_record.c \
-	$(LOG_SRCS)
+	src/analysis/plant_analysis.c $(LOG_SRCS)
 HUB_HDRS := include/hub/hub.h include/ipc/wire.h \
+	include/analysis/plant_analysis.h \
 	include/storage/capture_record.h include/sensors/capture.h \
 	include/sensors/bh1750.h include/sensors/seesaw_soil.h \
 	include/sensors/i2c_transport.h $(LOG_HDRS)
@@ -96,6 +98,28 @@ CAPTURE_SOCKET_HDRS := include/capture_socket.h src/capture_socket_sys.h \
 CAPTURE_PROG_SRCS += src/capture_socket.c src/ipc/wire.c
 CAPTURE_PROG_HDRS += include/capture_socket.h src/capture_socket_sys.h \
 	include/ipc/wire.h
+# soak recorder: observes the processes and their logs for the 48-hour
+# test (docs/design.md, "48-hour test records"). The Linux test and the
+# program use the real /proc and sigtimedwait.
+SOAK_PARSE_TEST_TARGET := $(BUILD_DIR)/test_soak_parse
+SOAK_PARSE_SRCS := src/soak/proc_sample.c src/soak/event_tail.c src/soak/kv.c
+SOAK_PARSE_HDRS := include/soak/proc_sample.h include/soak/event_tail.h \
+	include/soak/kv.h
+SOAK_TEST_TARGET := $(BUILD_DIR)/test_soak_recorder
+SOAK_SRCS := src/soak/recorder.c src/soak/recorder_args.c $(SOAK_PARSE_SRCS)
+SOAK_HDRS := include/soak/recorder.h include/soak/recorder_args.h \
+	src/soak/recorder_sys.h $(SOAK_PARSE_HDRS)
+SOAK_LINUX_TEST_TARGET := $(BUILD_DIR)/test_soak_linux
+SOAK_LINUX_SRCS := src/soak/recorder_linux.c $(SOAK_SRCS)
+SOAK_PROG_TARGET := $(BUILD_DIR)/plant-soak-recorder
+# soak report: reads the recorder, hub and capture logs and storage files
+REPORT_TEST_TARGET := $(BUILD_DIR)/test_soak_report
+REPORT_SRCS := src/soak/report.c src/soak/report_io.c src/soak/kv.c \
+	$(RECORD_SRCS)
+REPORT_HDRS := include/soak/report.h include/soak/report_io.h \
+	include/soak/kv.h include/storage/record.h include/storage/crc32.h
+REPORT_MAIN_TEST_TARGET := $(BUILD_DIR)/test_soak_report_main
+REPORT_PROG_TARGET := $(BUILD_DIR)/plant-soak-report
 SUPERVISOR_TARGET := $(BUILD_DIR)/plant-supervisor
 SUPERVISOR_TEST_TARGET := $(BUILD_DIR)/test_supervisor
 SUPERVISOR_LINUX_TEST_TARGET := $(BUILD_DIR)/test_supervisor_linux
@@ -109,17 +133,21 @@ SUPERVISOR_LINUX_HDRS := include/supervisor/supervisor_linux.h \
 .PHONY: all test asan memcheck clean
 
 all: $(TARGET) $(DIAG_TARGET) $(CAPTURE_PROG_TARGET) $(DUMP_TARGET) \
-	$(HUB_PROG_TARGET) \
+	$(HUB_PROG_TARGET) $(SOAK_PROG_TARGET) $(REPORT_PROG_TARGET) \
 	$(SUPERVISOR_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(TARGET): src/main.c src/analysis.c include/analysis.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) src/main.c src/analysis.c -o $(TARGET)
+# Plant analysis (pure: no I/O, clock or heap; docs/design.md, "Analysis plan").
+ANALYSIS_SRCS := src/analysis/plant_analysis.c
+ANALYSIS_HDRS := include/analysis/plant_analysis.h include/storage/record.h
 
-$(TEST_TARGET): tests/test_analysis.c src/analysis.c include/analysis.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_analysis.c src/analysis.c -o $(TEST_TARGET)
+$(TARGET): src/main.c $(ANALYSIS_SRCS) $(ANALYSIS_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/main.c $(ANALYSIS_SRCS) -o $(TARGET)
+
+$(TEST_TARGET): tests/test_analysis.c $(ANALYSIS_SRCS) $(ANALYSIS_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_analysis.c $(ANALYSIS_SRCS) -o $(TEST_TARGET)
 
 $(TRANSPORT_TEST_TARGET): tests/test_i2c_transport.c $(TRANSPORT_SRCS) $(TRANSPORT_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_i2c_transport.c $(TRANSPORT_SRCS) -o $(TRANSPORT_TEST_TARGET)
@@ -221,16 +249,56 @@ $(CAPTURE_SOCKET_TEST_TARGET): tests/test_capture_socket.c \
 	$(CC) $(CFLAGS) tests/test_capture_socket.c $(CAPTURE_SOCKET_SRCS) \
 		-o $(CAPTURE_SOCKET_TEST_TARGET)
 
+$(SOAK_PARSE_TEST_TARGET): tests/test_soak_parse.c $(SOAK_PARSE_SRCS) \
+	$(SOAK_PARSE_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_parse.c $(SOAK_PARSE_SRCS) \
+		-o $(SOAK_PARSE_TEST_TARGET)
+
+$(SOAK_TEST_TARGET): tests/test_soak_recorder.c $(SOAK_SRCS) $(SOAK_HDRS) \
+	| $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_recorder.c $(SOAK_SRCS) \
+		-o $(SOAK_TEST_TARGET)
+
+$(SOAK_LINUX_TEST_TARGET): tests/test_soak_linux.c $(SOAK_LINUX_SRCS) \
+	$(SOAK_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_linux.c $(SOAK_LINUX_SRCS) \
+		-o $(SOAK_LINUX_TEST_TARGET)
+
+$(SOAK_PROG_TARGET): src/soak_recorder_main.c $(SOAK_LINUX_SRCS) \
+	$(SOAK_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/soak_recorder_main.c $(SOAK_LINUX_SRCS) \
+		-o $(SOAK_PROG_TARGET)
+
+$(REPORT_TEST_TARGET): tests/test_soak_report.c $(REPORT_SRCS) \
+	$(REPORT_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_report.c $(REPORT_SRCS) \
+		-o $(REPORT_TEST_TARGET)
+
+$(REPORT_MAIN_TEST_TARGET): tests/test_soak_report_main.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_soak_report_main.c \
+		-o $(REPORT_MAIN_TEST_TARGET)
+
+$(REPORT_PROG_TARGET): src/soak_report_main.c $(REPORT_SRCS) \
+	$(REPORT_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/soak_report_main.c $(REPORT_SRCS) \
+		-o $(REPORT_PROG_TARGET)
+
 $(LOG_TEST_TARGET): tests/test_storage_log.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_storage_log.c $(LOG_SRCS) -o $(LOG_TEST_TARGET)
+
+$(RECOVERY_TEST_TARGET): tests/test_storage_recovery.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_storage_recovery.c $(LOG_SRCS) \
+		-o $(RECOVERY_TEST_TARGET)
 
 test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(BH1750_TEST_TARGET) $(SOIL_TEST_TARGET) $(DIAG_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
-	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
-	$(CAPTURE_SOCKET_TEST_TARGET) \
+	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
+	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
+	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET) \
+	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) \
 	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
@@ -244,11 +312,17 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(CAPTURE_LOG_TEST_TARGET)
 	./$(RECORD_TEST_TARGET)
 	./$(LOG_TEST_TARGET)
+	./$(RECOVERY_TEST_TARGET)
 	./$(CAPTURE_STORE_TEST_TARGET)
 	./$(WIRE_TEST_TARGET)
 	./$(HUB_TEST_TARGET)
 	./$(HUB_LINUX_TEST_TARGET)
 	./$(CAPTURE_SOCKET_TEST_TARGET)
+	./$(SOAK_PARSE_TEST_TARGET)
+	./$(SOAK_TEST_TARGET)
+	./$(SOAK_LINUX_TEST_TARGET)
+	./$(REPORT_TEST_TARGET)
+	./$(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET)
 	./$(SUPERVISOR_TEST_TARGET)
 	./$(SUPERVISOR_LINUX_TEST_TARGET)
 
@@ -263,9 +337,11 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(BH1750_TEST_TARGET) $(SOIL_TEST_TARGET) $(DIAG_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
-	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
-	$(CAPTURE_SOCKET_TEST_TARGET) \
+	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
+	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
+	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET) \
+	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) \
 	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
@@ -280,11 +356,18 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_LOG_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(RECORD_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(LOG_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(RECOVERY_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_STORE_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(WIRE_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_LINUX_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_SOCKET_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_PARSE_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_LINUX_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(REPORT_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 --trace-children=yes \
+			./$(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_LINUX_TEST_TARGET); \
 	else \
