@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "capture_socket.h"
 #include "capture_store.h"
 #include "sensors/capture.h"
 #include "sensors/capture_args.h"
@@ -13,11 +14,14 @@
 
 /*
  * plant-capture program: one process per sensor. It runs capture_run
- * with the real Linux seams and a capture_store sink, so every result goes
- * to the text log on stdout and to this sensor's storage log. Only this
- * file reaches /dev/i2c-N, so the test suite never builds or runs it.
- *
- * TEMPORARY per-sensor storage until the hub exists; see capture_store.h.
+ * with the real Linux seams and one sink, chosen by the arguments:
+ * - --hub-socket PATH: a capture_socket sink, so every result is sent to
+ *   the hub (wire v1) and written to the text log on stdout;
+ * - --store-dir DIR: a capture_store sink, so every result goes to the
+ *   text log and to this sensor's own storage log (TEMPORARY per-sensor
+ *   storage; see capture_store.h).
+ * Only this file reaches /dev/i2c-N, so the test suite never builds or
+ * runs it.
  */
 
 /*
@@ -39,7 +43,45 @@ static int ignore_sigpipe(void)
     return 0;
 }
 
-/* main: parse the arguments, open storage, capture until stopped. */
+/*
+ * close_socket_sink: close the hub socket sink, reporting a failure on
+ * stderr. Returns 0 or 1 (a failure).
+ */
+static int close_socket_sink(capture_socket *sock, const char *program)
+{
+    int err = capture_socket_close(sock);
+
+    if (err == 0) {
+        return 0;
+    }
+    fprintf(stderr, "%s: closing the hub socket sink failed: %s\n",
+            program, strerror(err));
+    return 1;
+}
+
+/*
+ * close_store_sink: flush and close per-sensor storage, reporting a
+ * failure on stderr. Returns 0 or 1 (a failure).
+ */
+static int close_store_sink(capture_store *store, const char *program)
+{
+    int err = capture_store_close(store);
+
+    if (err == 0) {
+        return 0;
+    }
+    if (store->closed_ok) {
+        fprintf(stderr, "%s: storage was flushed and closed, but writing "
+                        "its store_close line failed: %s\n", program,
+                strerror(err));
+    } else {
+        fprintf(stderr, "%s: closing storage failed: %s\n", program,
+                strerror(err));
+    }
+    return 1;
+}
+
+/* main: parse the arguments, open the sink, capture until stopped. */
 int main(int argc, char **argv)
 {
     const char *program =
@@ -48,11 +90,12 @@ int main(int argc, char **argv)
     capture_env env;
     capture_sink sink;
     capture_outcome outcome;
+    capture_output output;
     capture_exit result;
     int64_t exit_mono_ns = 0;
     int exit_clock_err;
-    const char *store_dir = NULL;
     static capture_store store;   /* holds the writer's batch buffer */
+    static capture_socket sock;
     int err;
     int rc;
 
@@ -62,8 +105,7 @@ int main(int argc, char **argv)
                         "may be lost if the run is killed\n", program);
     }
 
-    switch (capture_parse_args_store(argc, argv, &cfg, &store_dir,
-                                     stderr)) {
+    switch (capture_parse_args_output(argc, argv, &cfg, &output, stderr)) {
     case CAPTURE_ARGS_HELP:
         capture_usage(stdout, program);
         return fflush(stdout) != 0 || ferror(stdout) ? 1 : 0;
@@ -88,16 +130,31 @@ int main(int argc, char **argv)
     }
     capture_linux_env(&env);
 
-    err = capture_store_open(&store, stdout, store_dir, &cfg, &env);
-    if (err != 0) {
-        fprintf(stderr, "%s: opening storage in '%s' failed: %s\n",
-                program, store_dir, strerror(err));
-        return 1;
+    if (output.hub_socket != NULL) {
+        err = capture_socket_open(&sock, stdout, output.hub_socket, &cfg,
+                                  &env, CAPTURE_SOCKET_SNDBUF_REQUEST_BYTES);
+        if (err != 0) {
+            fprintf(stderr, "%s: opening the hub socket sink for '%s' "
+                            "failed: %s\n", program, output.hub_socket,
+                    strerror(err));
+            return 1;
+        }
+        sink.emit_sample = capture_socket_emit_sample;
+        sink.emit_heartbeat = capture_socket_emit_heartbeat;
+        sink.ctx = &sock;
+    } else {
+        err = capture_store_open(&store, stdout, output.store_dir, &cfg,
+                                 &env);
+        if (err != 0) {
+            fprintf(stderr, "%s: opening storage in '%s' failed: %s\n",
+                    program, output.store_dir, strerror(err));
+            return 1;
+        }
+        sink.emit_sample = capture_store_emit_sample;
+        sink.emit_heartbeat = capture_store_emit_heartbeat;
+        sink.ctx = &store;
     }
 
-    sink.emit_sample = capture_store_emit_sample;
-    sink.emit_heartbeat = capture_store_emit_heartbeat;
-    sink.ctx = &store;
     result = capture_run(&cfg, &env, &sink, &outcome);
     rc = capture_exit_status(result);
 
@@ -113,15 +170,8 @@ int main(int argc, char **argv)
                 exit_clock_err);
         rc = 1;
     }
-    err = capture_store_close(&store);
-    if (err != 0 && store.closed_ok) {
-        fprintf(stderr, "%s: storage was flushed and closed, but writing "
-                        "its store_close line failed: %s\n", program,
-                strerror(err));
-        rc = 1;
-    } else if (err != 0) {
-        fprintf(stderr, "%s: closing storage failed: %s\n", program,
-                strerror(err));
+    if (output.hub_socket != NULL ? close_socket_sink(&sock, program) != 0
+                                  : close_store_sink(&store, program) != 0) {
         rc = 1;
     }
     return rc;

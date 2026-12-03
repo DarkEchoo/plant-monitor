@@ -267,6 +267,7 @@ static void test_usage_text(void)
     assert(strstr(out, "hex only for --addr") != NULL);
     assert(strstr(out, "--store-dir DIR") != NULL);
     assert(strstr(out, "TEMPORARY per-sensor") != NULL);
+    assert(strstr(out, "--hub-socket PATH") != NULL);
 }
 
 /* parse_store: capture_parse_args_store on a NULL-terminated list. */
@@ -344,6 +345,98 @@ static void test_store_dir(void)
     assert(strstr(last_err, "unknown argument '--store-dir'") != NULL);
 }
 
+/* parse_output: capture_parse_args_output on a NULL-terminated list. */
+static capture_args_result parse_output(char *const *args,
+                                        capture_config *cfg,
+                                        capture_output *out, long *err_bytes)
+{
+    char *argv[20];
+    int argc = 0;
+    FILE *err = tmpfile();
+    capture_args_result r;
+
+    assert(err != NULL);
+    argv[argc++] = "plant-capture";
+    while (*args != NULL) {
+        assert(argc < (int)COUNT_OF(argv) - 1);
+        argv[argc++] = *args++;
+    }
+    argv[argc] = NULL;
+    r = capture_parse_args_output(argc, argv, cfg, out, err);
+    assert(fflush(err) == 0);
+    *err_bytes = ftell(err);
+    assert(fclose(err) == 0);
+    return r;
+}
+
+/*
+ * test_output: plant-capture's parser takes exactly one output, either
+ * --hub-socket PATH or --store-dir DIR, and otherwise parses exactly as
+ * capture_parse_args. The other two parsers still reject --hub-socket.
+ */
+static void test_output(void)
+{
+    static char *const hub[] = {"--sensor", "light", "--bus", "1",
+                                "--hub-socket", "/run/plant/hub.sock", NULL};
+    static char *const store[] = {"--sensor", "soil", "--bus", "1",
+                                  "--store-dir", "store/soil", NULL};
+    static char *const neither[] = {"--sensor", "soil", "--bus", "1", NULL};
+    static char *const both[] = {"--sensor", "soil", "--bus", "1",
+                                 "--store-dir", "a", "--hub-socket", "b",
+                                 NULL};
+    static char *const empty[] = {"--sensor", "soil", "--bus", "1",
+                                  "--hub-socket", "", NULL};
+    static char *const twice[] = {"--hub-socket", "a", "--sensor", "soil",
+                                  "--bus", "1", "--hub-socket", "b", NULL};
+    static char *const no_value[] = {"--sensor", "soil", "--bus", "1",
+                                     "--hub-socket", NULL};
+    static char *const bad_bus[] = {"--sensor", "soil", "--bus", "x",
+                                    "--hub-socket", "a", NULL};
+    static char *const *const bad[] = {neither, both, empty, twice,
+                                       no_value, bad_bus};
+    static char *const help[] = {"--help", NULL};
+    capture_config cfg;
+    capture_config want;
+    capture_output out;
+    const char *dir = NULL;
+    long err_bytes;
+    size_t i;
+
+    assert(parse_output(hub, &cfg, &out, &err_bytes) == CAPTURE_ARGS_RUN);
+    capture_config_proposed(&want, CAPTURE_SENSOR_LIGHT, 1, 0x23);
+    assert(same_config(&cfg, &want) && err_bytes == 0);
+    assert(out.hub_socket != NULL &&
+           strcmp(out.hub_socket, "/run/plant/hub.sock") == 0);
+    assert(out.store_dir == NULL);
+
+    assert(parse_output(store, &cfg, &out, &err_bytes) == CAPTURE_ARGS_RUN);
+    assert(out.store_dir != NULL && strcmp(out.store_dir, "store/soil") == 0);
+    assert(out.hub_socket == NULL);
+
+    for (i = 0; i < COUNT_OF(bad); i++) {
+        capture_config before;
+        capture_output out_before;
+
+        memset(&cfg, 0x5a, sizeof cfg);
+        memset(&out, 0x5a, sizeof out);
+        before = cfg;
+        out_before = out;
+        assert(parse_output(bad[i], &cfg, &out, &err_bytes) ==
+               CAPTURE_ARGS_ERROR);
+        assert(err_bytes > 0);
+        assert(memcmp(&cfg, &before, sizeof cfg) == 0);
+        assert(memcmp(&out, &out_before, sizeof out) == 0);
+    }
+    assert(parse_output(help, &cfg, &out, &err_bytes) == CAPTURE_ARGS_HELP);
+    assert(capture_parse_args_output(1, hub, &cfg, NULL, stderr) ==
+           CAPTURE_ARGS_ERROR);
+
+    /* The plain and store parsers are unchanged: --hub-socket is unknown. */
+    assert(parse(hub, &cfg, &err_bytes) == CAPTURE_ARGS_ERROR);
+    assert(strstr(last_err, "unknown argument '--hub-socket'") != NULL);
+    assert(parse_store(hub, &cfg, &dir, &err_bytes) == CAPTURE_ARGS_ERROR);
+}
+
 /* test_exit_status: 0 only for a clean stop, 2 for usage, 1 otherwise. */
 static void test_exit_status(void)
 {
@@ -373,6 +466,7 @@ int main(void)
     test_option_as_value();
     test_usage_text();
     test_store_dir();
+    test_output();
     test_exit_status();
 
     puts("capture argument tests passed (parsing only; no device, clock "

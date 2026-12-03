@@ -18,12 +18,14 @@ typedef enum {
     OPT_ADDR,
     OPT_TICK_MS,
     OPT_EVERY,
-    OPT_STORE_DIR,      /* only for capture_parse_args_store */
+    OPT_STORE_DIR,      /* capture_parse_args_store and _output only */
+    OPT_HUB_SOCKET,     /* capture_parse_args_output only */
     OPT_COUNT
 } option_id;
 
 static const char *const option_names[OPT_COUNT] = {
-    "--sensor", "--bus", "--addr", "--tick-ms", "--every", "--store-dir"
+    "--sensor", "--bus", "--addr", "--tick-ms", "--every", "--store-dir",
+    "--hub-socket"
 };
 
 /*
@@ -96,13 +98,15 @@ static option_id find_option(const char *arg)
 }
 
 /*
- * parse_args: both public parsers. A NULL store_dir makes --store-dir an
- * unknown argument, exactly as before it existed; otherwise it is
- * required.
+ * parse_args: every public parser. A NULL store_dir makes --store-dir an
+ * unknown argument, and a NULL hub_socket makes --hub-socket one, exactly
+ * as before they existed. With only store_dir, --store-dir is required;
+ * with both, exactly one of the two is required.
  */
 static capture_args_result parse_args(int argc, char *const argv[],
                                       capture_config *cfg,
-                                      const char **store_dir, FILE *err)
+                                      const char **store_dir,
+                                      const char **hub_socket, FILE *err)
 {
     const char *value[OPT_COUNT] = {NULL};
     const char *program;
@@ -129,7 +133,8 @@ static capture_args_result parse_args(int argc, char *const argv[],
             return CAPTURE_ARGS_HELP;
         }
         id = find_option(opt);
-        if (id == OPT_COUNT || (id == OPT_STORE_DIR && store_dir == NULL)) {
+        if (id == OPT_COUNT || (id == OPT_STORE_DIR && store_dir == NULL) ||
+            (id == OPT_HUB_SOCKET && hub_socket == NULL)) {
             fprintf(err, "%s: unknown argument '%s'\n", program, opt);
             return CAPTURE_ARGS_ERROR;
         }
@@ -206,12 +211,32 @@ static capture_args_result parse_args(int argc, char *const argv[],
         }
         parsed.sample_every_ticks = (uint32_t)v;
     }
-    if (store_dir != NULL && value[OPT_STORE_DIR] == NULL) {
+    if (hub_socket != NULL && value[OPT_STORE_DIR] != NULL &&
+        value[OPT_HUB_SOCKET] != NULL) {
+        fprintf(err, "%s: give --hub-socket or --store-dir, not both\n",
+                program);
+        return CAPTURE_ARGS_ERROR;
+    }
+    if (hub_socket != NULL && value[OPT_STORE_DIR] == NULL &&
+        value[OPT_HUB_SOCKET] == NULL) {
+        fprintf(err, "%s: an output is required: --hub-socket PATH (the "
+                     "hub) or --store-dir DIR (temporary per-sensor "
+                     "storage)\n", program);
+        return CAPTURE_ARGS_ERROR;
+    }
+    if (hub_socket != NULL && value[OPT_HUB_SOCKET] != NULL &&
+        value[OPT_HUB_SOCKET][0] == '\0') {
+        fprintf(err, "%s: --hub-socket must not be empty\n", program);
+        return CAPTURE_ARGS_ERROR;
+    }
+    if (store_dir != NULL && hub_socket == NULL &&
+        value[OPT_STORE_DIR] == NULL) {
         fprintf(err, "%s: --store-dir is required (an existing "
                      "directory)\n", program);
         return CAPTURE_ARGS_ERROR;
     }
-    if (store_dir != NULL && value[OPT_STORE_DIR][0] == '\0') {
+    if (store_dir != NULL && value[OPT_STORE_DIR] != NULL &&
+        value[OPT_STORE_DIR][0] == '\0') {
         fprintf(err, "%s: --store-dir must not be empty\n", program);
         return CAPTURE_ARGS_ERROR;
     }
@@ -220,6 +245,9 @@ static capture_args_result parse_args(int argc, char *const argv[],
     if (store_dir != NULL) {
         *store_dir = value[OPT_STORE_DIR];
     }
+    if (hub_socket != NULL) {
+        *hub_socket = value[OPT_HUB_SOCKET];
+    }
     return CAPTURE_ARGS_RUN;
 }
 
@@ -227,7 +255,7 @@ static capture_args_result parse_args(int argc, char *const argv[],
 capture_args_result capture_parse_args(int argc, char *const argv[],
                                        capture_config *cfg, FILE *err)
 {
-    return parse_args(argc, argv, cfg, NULL, err);
+    return parse_args(argc, argv, cfg, NULL, NULL, err);
 }
 
 /* capture_parse_args_store: see capture_args.h. */
@@ -239,14 +267,34 @@ capture_args_result capture_parse_args_store(int argc, char *const argv[],
     if (store_dir == NULL) {
         return CAPTURE_ARGS_ERROR;
     }
-    return parse_args(argc, argv, cfg, store_dir, err);
+    return parse_args(argc, argv, cfg, store_dir, NULL, err);
+}
+
+/* capture_parse_args_output: see capture_args.h. */
+capture_args_result capture_parse_args_output(int argc, char *const argv[],
+                                              capture_config *cfg,
+                                              capture_output *out, FILE *err)
+{
+    capture_output parsed = {NULL, NULL};
+    capture_args_result r;
+
+    if (out == NULL) {
+        return CAPTURE_ARGS_ERROR;
+    }
+    r = parse_args(argc, argv, cfg, &parsed.store_dir, &parsed.hub_socket,
+                   err);
+    if (r == CAPTURE_ARGS_RUN) {
+        *out = parsed;
+    }
+    return r;
 }
 
 /* capture_usage: the --help text. */
 void capture_usage(FILE *out, const char *program)
 {
     fprintf(out,
-        "usage: %s --sensor light|soil --bus N --store-dir DIR\n"
+        "usage: %s --sensor light|soil --bus N\n"
+        "       (--hub-socket PATH | --store-dir DIR)\n"
         "       [--addr ADDR] [--tick-ms N] [--every N]\n"
         "\n"
         "Capture one sensor on /dev/i2c-N. Run one process per sensor.\n"
@@ -261,6 +309,10 @@ void capture_usage(FILE *out, const char *program)
         "                       (PROPOSED default 10000)\n"
         "  --every N            ticks between attempts, 1 to %u\n"
         "                       (PROPOSED default: light 1, soil 6)\n"
+        "  --hub-socket PATH    send each reading to the hub on this\n"
+        "                       Unix-domain socket (wire v1). Readings that\n"
+        "                       cannot be sent are logged and dropped;\n"
+        "                       capture keeps running.\n"
         "  --store-dir DIR      existing directory for this sensor's storage\n"
         "                       log. TEMPORARY per-sensor integration until\n"
         "                       the hub exists: use one directory per sensor;\n"
