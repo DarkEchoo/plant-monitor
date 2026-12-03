@@ -8,8 +8,8 @@
 /*
  * Command-line options for the future capture program: one program, run
  * as two processes (one per sensor). These options do not depend on the
- * capture-to-hub interface, which is not agreed yet, so there are no
- * output or socket options here, apart from --store-dir below.
+ * capture-to-hub interface, so there are no output options here, apart
+ * from --store-dir and --hub-socket below.
  *
  *   --sensor light|soil  required
  *   --bus N              required; no default, because init writes to the
@@ -22,6 +22,9 @@
  *   --store-dir DIR      capture_parse_args_store only (required there):
  *                        the TEMPORARY per-sensor storage directory, until
  *                        the hub exists; capture_parse_args rejects it
+ *   --hub-socket PATH    capture_parse_args_output only: the hub's
+ *                        Unix-domain socket (capture_socket.h);
+ *                        capture_parse_args and _store reject it
  *   --help
  *
  * Numbers are decimal; addresses may also be hex (0x23). Options may not
@@ -57,6 +60,23 @@ capture_args_result capture_parse_args_store(int argc, char *const argv[],
                                              capture_config *cfg,
                                              const char **store_dir,
                                              FILE *err);
+
+/* Where plant-capture sends its results: exactly one is non-NULL. */
+typedef struct {
+    const char *store_dir;    /* --store-dir: TEMPORARY per-sensor storage */
+    const char *hub_socket;   /* --hub-socket: the hub (capture_socket.h) */
+} capture_output;
+
+/*
+ * capture_parse_args_output: capture_parse_args plus exactly one output,
+ * --hub-socket PATH or --store-dir DIR (both non-empty). On RUN *out
+ * points into argv; otherwise *cfg and *out are untouched. A NULL out
+ * returns ERROR without printing.
+ */
+capture_args_result capture_parse_args_output(int argc, char *const argv[],
+                                              capture_config *cfg,
+                                              capture_output *out,
+                                              FILE *err);
 
 /* Usage text, marking the rates as proposals. */
 void capture_usage(FILE *out, const char *program);
