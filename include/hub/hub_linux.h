@@ -19,7 +19,9 @@
  *    (SIMULATED- prefix or not), before anything changes a file.
  * 5. Refuse DIR/hub.sock if it exists and is not a socket.
  * 6. Log the boot ID (or the error), open the shared log and write and
- *    sync START (hub_open). An existing log is refused (no recovery yet).
+ *    sync START (hub_open). An existing log is recovered first and
+ *    numbering continues after it; a log recovery refuses is left as it
+ *    was and the hub exits.
  * 7. Remove a stale DIR/hub.sock socket, then bind and listen.
  *
  * Loop: wait in pselect for the listening socket, the connections, the

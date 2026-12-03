@@ -582,22 +582,129 @@ static void test_second_hub(void)
 }
 
 /*
- * test_restart_same_folder: after a clean stop the lock is free, but the
- * existing log is refused (no recovery yet); exit 1 with no socket.
+ * test_restart_same_folder: after a clean stop, a new hub on the same
+ * folder recovers the log, writes START at the next sequence, and
+ * numbers new readings after it; every earlier record is kept.
  */
 static void test_restart_same_folder(void)
 {
+    storage_record recs[MAX_RECORDS];
+    char text2[PATH_CAP];
+    pid_t pid;
+    int fd;
+
+    make_temp_dir();
+    /* Its own text file, so a wait cannot match the first run's lines. */
+    assert(snprintf(text2, sizeof text2, "%s-2.txt", temp_dir) > 0);
+    pid = start_hub(temp_dir, text_path, 1, 0);
+    wait_listening(text_path);
+    fd = connect_hub(temp_dir);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 1);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 2);
+    assert(close(fd) == 0);
+    assert(wait_text(text_path, "reason=EOF"));
+    assert(stop_hub(pid) == 0);
+
+    pid = start_hub(temp_dir, text2, 1, 0);
+    wait_listening(text2);
+    assert(text_has(text2, " event=store_recovery "));
+    assert(text_has(text2, " result=OK stage=NONE errno=0 "
+                               "size_bytes=144 valid_records=3 "));
+    assert(text_has(text2, " last_valid_sequence=3 next_sequence=4"));
+    fd = connect_hub(temp_dir);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 1);
+    assert(close(fd) == 0);
+    assert(wait_text(text2, "reason=EOF"));
+    assert(stop_hub(pid) == 0);
+
+    assert(read_records(recs, MAX_RECORDS) == 5);
+    assert(recs[2].sequence == 3 && recs[2].source_sequence == 2);
+    assert(recs[3].record_type == STORAGE_RECORD_TYPE_START &&
+           recs[3].sequence == 4);
+    assert(recs[4].sequence == 5 && recs[4].source_sequence == 1);
+    assert_clean_after_stop();
+    assert(unlink(text2) == 0);
+    remove_temp();
+}
+
+/*
+ * test_restart_after_kill: a hub killed with SIGKILL loses its unsynced
+ * batch (docs/design.md, "Where readings wait") and leaves a stale
+ * socket; a new hub takes the freed lock, recovers the synced START,
+ * and reuses the lost readings' numbers after its own START.
+ */
+static void test_restart_after_kill(void)
+{
+    storage_record recs[MAX_RECORDS];
+    char text2[PATH_CAP];
+    pid_t pid;
+    int fd;
+
+    make_temp_dir();
+    /* Its own text file, so a wait cannot match the first run's lines. */
+    assert(snprintf(text2, sizeof text2, "%s-2.txt", temp_dir) > 0);
+    pid = start_hub(temp_dir, text_path, 1, 0);
+    wait_listening(text_path);
+    fd = connect_hub(temp_dir);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 1);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 2);
+    assert(wait_text(text_path, "sequence=3 source_sequence=2"));
+    assert(kill(pid, SIGKILL) == 0);
+    assert(wait_exit(pid) == -1);
+    assert(close(fd) == 0);
+    assert(exists(temp_dir, HUB_SOCKET_NAME));   /* stale */
+
+    pid = start_hub(temp_dir, text2, 1, 0);
+    wait_listening(text2);
+    assert(text_has(text2, " size_bytes=48 valid_records=1 "));
+    assert(text_has(text2, " next_sequence=2"));
+    fd = connect_hub(temp_dir);
+    send_msg(fd, STORAGE_RECORD_TYPE_LIGHT, 1);
+    assert(close(fd) == 0);
+    assert(wait_text(text2, "reason=EOF"));
+    assert(stop_hub(pid) == 0);
+
+    assert(read_records(recs, MAX_RECORDS) == 3);
+    assert(recs[0].record_type == STORAGE_RECORD_TYPE_START);
+    assert(recs[1].record_type == STORAGE_RECORD_TYPE_START &&
+           recs[1].sequence == 2);
+    assert(recs[2].sequence == 3 && recs[2].source_sequence == 1);
+    assert_clean_after_stop();
+    assert(unlink(text2) == 0);
+    remove_temp();
+}
+
+/*
+ * test_restart_refused_log: a log recovery cannot explain (here, two
+ * all-zero records and no valid one) is left byte for byte as it was;
+ * the hub exits 1 with no socket.
+ */
+static void test_restart_refused_log(void)
+{
+    uint8_t zeros[2 * STORAGE_RECORD_SIZE_BYTES];
+    uint8_t after[sizeof zeros + 1];
+    char path[PATH_CAP];
+    FILE *f;
     pid_t pid;
 
     make_temp_dir();
-    pid = start_hub(temp_dir, text_path, 1, 0);
-    wait_listening(text_path);
-    assert(stop_hub(pid) == 0);
+    memset(zeros, 0, sizeof zeros);
+    path_in(temp_dir, hub_log_file_name(1), path, sizeof path);
+    f = fopen(path, "wb");
+    assert(f != NULL && fwrite(zeros, 1, sizeof zeros, f) == sizeof zeros);
+    assert(fclose(f) == 0);
+
     pid = start_hub(temp_dir, text_path, 1, 0);
     assert(wait_exit(pid) == 1);
+    assert(text_has(text_path, " result=NO_VALID_RECORD "));
     assert(text_has(text_path, "event=store_error"));
-    assert(text_has(text_path, "op=open result=SEQUENCE"));
+    assert(!text_has(text_path, "event=store_open"));
     assert(!exists(temp_dir, HUB_SOCKET_NAME));
+    f = fopen(path, "rb");
+    assert(f != NULL);
+    assert(fread(after, 1, sizeof after, f) == sizeof zeros);
+    assert(fclose(f) == 0);
+    assert(memcmp(after, zeros, sizeof zeros) == 0);
     remove_temp();
 }
 
@@ -877,6 +984,8 @@ int main(void)
     test_connection_limit();
     test_second_hub();
     test_restart_same_folder();
+    test_restart_after_kill();
+    test_restart_refused_log();
     test_mixed_logs();
     test_stop_before_wait();
     test_drain_on_stop();

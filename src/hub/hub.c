@@ -1,5 +1,6 @@
 #include "hub/hub.h"
 
+#include "sensors/seesaw_soil.h"
 #include "storage/capture_record.h"
 #include "../storage/log_writer_sys.h"
 
@@ -31,6 +32,9 @@ static const char *status_name(storage_log_status status)
     case STORAGE_LOG_FAILED: return "FAILED";
     case STORAGE_LOG_ALREADY_OPEN: return "ALREADY_OPEN";
     case STORAGE_LOG_BAD_TAIL: return "BAD_TAIL";
+    case STORAGE_LOG_OUT_OF_PLACE: return "OUT_OF_PLACE";
+    case STORAGE_LOG_NO_VALID_RECORD: return "NO_VALID_RECORD";
+    case STORAGE_LOG_DAMAGE_TOO_LONG: return "DAMAGE_TOO_LONG";
     default: return "UNKNOWN";
     }
 }
@@ -49,6 +53,8 @@ static const char *stage_name(storage_log_stage stage)
     case STORAGE_LOG_STAGE_SYNC: return "SYNC";
     case STORAGE_LOG_STAGE_CLOSE_FILE: return "CLOSE_FILE";
     case STORAGE_LOG_STAGE_READ_TAIL: return "READ_TAIL";
+    case STORAGE_LOG_STAGE_READ: return "READ";
+    case STORAGE_LOG_STAGE_TRUNCATE: return "TRUNCATE";
     default: return "UNKNOWN";
     }
 }
@@ -284,14 +290,72 @@ static hub_status storage_failed(hub *h, const char *op,
     return HUB_STORAGE_FAILED;
 }
 
+/* opt_u64: N, or "none" when have is 0, into buf. */
+static const char *opt_u64(char *buf, size_t size, int have, uint64_t v)
+{
+    if (!have) {
+        return "none";
+    }
+    (void)snprintf(buf, size, "%" PRIu64, v);
+    return buf;
+}
+
+/*
+ * log_recovery: one store_recovery line with the result and everything
+ * recovery found (docs/design.md, "Recovery" step 5), also on refusal.
+ */
+static hub_status log_recovery(hub *h, const char *name,
+                               storage_log_result r,
+                               const storage_recovery_report *rep)
+{
+    char skipped[24];
+    char damaged[24];
+    char last[24];
+    char next[24];
+    char buf[FIELDS_CAP];
+    size_t n;
+    int ok = r.status == STORAGE_LOG_OK;
+    /* Only a finished scan knows where the damaged end starts; a scan
+     * stopped by a refused record or an error found none. */
+    int scanned = ok || r.status == STORAGE_LOG_DAMAGE_TOO_LONG ||
+                  r.status == STORAGE_LOG_NO_VALID_RECORD;
+
+    n = (size_t)snprintf(
+        buf, sizeof buf,
+        " file=%s result=%s stage=%s errno=%d size_bytes=%" PRIu64
+        " valid_records=%" PRIu64 " skipped_records=%" PRIu64
+        " first_skipped_offset=%s damaged_end_offset=%s removed_bytes=%"
+        PRIu64 " last_valid_sequence=%s next_sequence=%s",
+        name, status_name(r.status), stage_name(r.stage), r.os_errno,
+        rep->size_bytes, rep->valid_records, rep->skipped_records,
+        opt_u64(skipped, sizeof skipped, rep->skipped_records > 0,
+                rep->first_skipped_offset_bytes),
+        opt_u64(damaged, sizeof damaged,
+                scanned && rep->kept_bytes < rep->size_bytes,
+                rep->kept_bytes),
+        rep->removed_bytes,
+        opt_u64(last, sizeof last, rep->valid_records > 0,
+                rep->last_valid_sequence),
+        opt_u64(next, sizeof next, ok, rep->next_sequence));
+    if (n < sizeof buf && (r.status == STORAGE_LOG_BAD_RECORD ||
+                           r.status == STORAGE_LOG_SIMULATED_MISMATCH ||
+                           r.status == STORAGE_LOG_OUT_OF_PLACE)) {
+        (void)snprintf(buf + n, sizeof buf - n, " refused_offset=%" PRIu64,
+                       rep->refused_offset_bytes);
+    }
+    return emit(h, "store_recovery", 1, buf);
+}
+
 /* hub_open: see hub.h. */
 hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
                     const hub_start *start,
                     const struct storage_log_sys *sys)
 {
     const char *name = hub_log_file_name(simulated);
+    storage_recovery_report rep;
     storage_record rec;
     storage_log_result r;
+    uint64_t first;
     hub_status st;
 
     memset(h, 0, sizeof *h);
@@ -303,21 +367,52 @@ hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
                  start->mono_errno != 0 ? start->mono_errno
                  : start->mono_ns < 0 ? ERANGE : 0);
     h->next_heartbeat_ns = h->now_ns;
+    h->next_advice_ns = h->now_ns;
+    /* The analysis starts empty on every open: a restart replays nothing.
+     * The defaults are constants, so a refusal is a build error; it is
+     * still logged, and the hub then runs without advice lines. */
+    h->analysis_ok =
+        plant_analysis_init(&h->analysis, NULL) == PLANT_ANALYSIS_OK;
+    if (!h->analysis_ok) {
+        (void)emit(h, "analysis_error", 0, " reason=BAD_CONFIG");
+    }
+
+    /* Recovery first: it leaves a file the writer accepts, synced, and
+     * says where numbering continues. */
+    memset(&rep, 0, sizeof rep);
+    r = sys != NULL ? storage_log_recover_sys(dir_path, name,
+                                              HUB_FIRST_SEQUENCE,
+                                              h->simulated, &rep, sys)
+                    : storage_log_recover(dir_path, name, HUB_FIRST_SEQUENCE,
+                                          h->simulated, &rep);
+    if (start->read_clock != NULL) {
+        /* Recovery can take seconds on a long log: never stamp the
+         * lines after it with the time read before it. */
+        uint64_t ns = 0;
+        int err = start->read_clock(start->clock_ctx, &ns);
+
+        hub_set_time(h, ns, err);
+    }
+    st = log_recovery(h, name, r, &rep);
+    if (r.status != STORAGE_LOG_OK) {
+        return worse(st, storage_failed(h, "recover", r, NULL));
+    }
+    first = rep.next_sequence;
+    h->stored_through = first - 1;   /* recovery synced all before it */
 
     r = sys != NULL ? storage_log_open_sys(&h->writer, dir_path, name,
-                                           HUB_FIRST_SEQUENCE, h->simulated,
-                                           sys)
-                    : storage_log_open(&h->writer, dir_path, name,
-                                       HUB_FIRST_SEQUENCE, h->simulated);
+                                           first, h->simulated, sys)
+                    : storage_log_open(&h->writer, dir_path, name, first,
+                                       h->simulated);
     if (r.status != STORAGE_LOG_OK) {
-        return storage_failed(h, "open", r, NULL);
+        return worse(st, storage_failed(h, "open", r, NULL));
     }
     line_start(h, "store_open");
     fprintf(h->log, " dir=%s file=%s first_sequence=%" PRIu64, dir_path,
-            name, HUB_FIRST_SEQUENCE);
-    st = line_end(h);
+            name, first);
+    st = worse(st, line_end(h));
 
-    storage_record_start(HUB_FIRST_SEQUENCE, h->simulated, start->wall_ns,
+    storage_record_start(first, h->simulated, start->wall_ns,
                          start->wall_errno, start->mono_ns,
                          start->mono_errno, start->trust, &rec);
     r = storage_log_append(&h->writer, &rec, h->now_ns);
@@ -325,7 +420,7 @@ hub_status hub_open(hub *h, FILE *log, const char *dir_path, int simulated,
         r = storage_log_flush(&h->writer);
     }
     if (r.status != STORAGE_LOG_OK) {
-        return storage_failed(h, "start", r, NULL);
+        return worse(st, storage_failed(h, "start", r, NULL));
     }
     st = worse(st, after_write(h, "start"));
     return worse(st, hub_timers(h));   /* the first heartbeat */
@@ -472,6 +567,11 @@ static hub_status accept_record(hub *h, int slot, storage_record *rec)
     c->accepted++;
     h->seen_sensor[rec->record_type] = 1;
     h->last_source[rec->record_type] = rec->source_sequence;
+    if (h->analysis_ok) {
+        /* A record the analysis cannot place (no time, or out of order)
+         * is counted there and shown in the advice line. */
+        (void)plant_analysis_add(&h->analysis, rec);
+    }
     line_start(h, "accepted");
     fprintf(h->log, " conn=%" PRIu64 " sensor=%s sequence=%" PRIu64
             " source_sequence=%" PRIu32 " valid=%d buffered=%zu", c->id,
@@ -596,6 +696,129 @@ static hub_status log_counts(hub *h, const char *event, int important)
     return emit(h, event, important, buf);
 }
 
+/* The analysis's own range limits must be the drivers' (wire v1). */
+_Static_assert(PLANT_LIGHT_SATURATED_MLX == WIRE_LIGHT_MAX_VALID_MLX,
+               "analysis and wire disagree on the largest light value");
+_Static_assert(PLANT_SOIL_MAX_VALID_COUNTS ==
+               SOIL_CAPACITANCE_MAX_VALID_COUNTS,
+               "analysis and driver disagree on the largest soil value");
+
+/* opt_wall: a sensor's last valid wall time, or "none" (also for 0). */
+static const char *opt_wall(char *buf, size_t size,
+                            const plant_sensor_track *tr)
+{
+    return opt_u64(buf, size,
+                   tr->have_valid && tr->last_valid_wall_ns != 0,
+                   tr->last_valid_wall_ns);
+}
+
+/* opt_untrusted: a sensor's last valid clock-untrusted flag, or "none". */
+static const char *opt_untrusted(const plant_sensor_track *tr)
+{
+    if (!tr->have_valid) {
+        return "none";
+    }
+    return tr->last_valid_clock_untrusted ? "1" : "0";
+}
+
+/* ignored: readings the analysis counted but could not use. */
+static uint64_t ignored(const plant_sensor_track *tr)
+{
+    return tr->untimed + tr->out_of_order + tr->out_of_range;
+}
+
+/* uncalibrated_list: the settings not calibrated yet, or "none". */
+static const char *uncalibrated_list(const plant_analysis_result *r)
+{
+    if (!r->light_target_set && !r->soil_dry_threshold_set) {
+        return "light_target,soil_dry_threshold";
+    }
+    if (!r->light_target_set) {
+        return "light_target";
+    }
+    if (!r->soil_dry_threshold_set) {
+        return "soil_dry_threshold";
+    }
+    return "none";
+}
+
+#define ADVICE_CAP 2048   /* the advice line's fields, notes included */
+
+/*
+ * log_advice: one advice line at the current time (docs/design.md,
+ * "Analysis plan"). Values a sensor cannot give yet are "none", never 0.
+ * The notes contain no '=' or '"' (plant_analysis.h).
+ */
+static hub_status log_advice(hub *h, const char *trigger)
+{
+    const plant_analysis_config *c = &h->analysis.cfg;
+    plant_analysis_result r;
+    char median[24];
+    char trend[24];
+    char low_days[24];
+    char light_wall[24];
+    char soil_wall[24];
+    char buf[ADVICE_CAP];
+
+    if (!h->analysis_ok) {
+        return h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+    }
+    if (h->now_errno != 0) {
+        /* Without the time, every age would be wrong (a stale sensor
+         * would look current): say so instead of advising. */
+        (void)snprintf(buf, sizeof buf, " trigger=%s advice=none "
+                       "reason=clock_unavailable", trigger);
+        return emit(h, "advice", 0, buf);
+    }
+    if (plant_analysis_evaluate(&h->analysis, h->now_ns, &r) !=
+        PLANT_ANALYSIS_OK) {
+        return h->log_failed ? HUB_LOG_FAILED : HUB_OK;
+    }
+    if (r.trend_have) {
+        (void)snprintf(trend, sizeof trend, "%" PRId64,
+                       r.soil_trend_counts_per_hour);
+    } else {
+        (void)snprintf(trend, sizeof trend, "none");
+    }
+    (void)snprintf(
+        buf, sizeof buf,
+        " trigger=%s advice=%s uncalibrated=%s"
+        " light_status=%s light=%s light_mlx_hours_24h=%" PRIu64
+        " light_coverage_pct_24h=%" PRIu32
+        " light_mlx_hours_this_hour=%" PRIu64
+        " light_saturated_24h=%" PRIu32
+        " light_days_judged=%" PRIu32 " light_low_days=%s"
+        " light_last_wall_ns=%s light_clock_untrusted=%s"
+        " light_ignored=%" PRIu64
+        " soil_status=%s soil=%s soil_median_counts=%s"
+        " soil_readings_used=%" PRIu32 " soil_trend=%s"
+        " soil_trend_counts_per_hour=%s soil_last_wall_ns=%s"
+        " soil_clock_untrusted=%s soil_ignored=%" PRIu64
+        " soil_air_ref_counts=%" PRIu32 " soil_moist_ref_counts=%" PRIu32
+        " light_note=\"%s\" soil_note=\"%s\" trend_note=\"%s\"",
+        trigger, plant_advice_name(r.advice), uncalibrated_list(&r),
+        plant_sensor_status_name(r.light_status),
+        plant_light_verdict_name(r.light), r.light_mlx_hours_24h,
+        r.light_coverage_pct_24h, r.light_mlx_hours_this_hour,
+        r.light_saturated_24h, r.light_days_judged,
+        opt_u64(low_days, sizeof low_days, r.light_low_days_known,
+                r.light_low_days),
+        opt_wall(light_wall, sizeof light_wall, &h->analysis.light),
+        opt_untrusted(&h->analysis.light), ignored(&h->analysis.light),
+        plant_sensor_status_name(r.soil_status),
+        plant_soil_state_name(r.soil),
+        opt_u64(median, sizeof median, r.soil_have_median,
+                r.soil_median_counts),
+        r.soil_readings_used, plant_soil_trend_name(r.trend), trend,
+        opt_wall(soil_wall, sizeof soil_wall, &h->analysis.soil),
+        opt_untrusted(&h->analysis.soil), ignored(&h->analysis.soil),
+        c->soil_air_ref_counts, c->soil_moist_ref_counts,
+        plant_light_note(r.light),
+        plant_soil_note(r.soil, r.soil_dry_threshold_set),
+        plant_trend_note(r.trend));
+    return emit(h, "advice", 0, buf);
+}
+
 /* hub_timers: see hub.h. */
 hub_status hub_timers(hub *h)
 {
@@ -620,6 +843,14 @@ hub_status hub_timers(hub *h)
         h->next_heartbeat_ns += HUB_HEARTBEAT_PERIOD_NS;
         if (h->next_heartbeat_ns <= h->now_ns) {
             h->next_heartbeat_ns = h->now_ns + HUB_HEARTBEAT_PERIOD_NS;
+        }
+        /* Advice rides on the heartbeat, so hub_wait_ns is unchanged. */
+        if (h->now_ns >= h->next_advice_ns) {
+            st = worse(st, log_advice(h, "timer"));
+            h->next_advice_ns += HUB_ADVICE_PERIOD_NS;
+            if (h->next_advice_ns <= h->now_ns) {
+                h->next_advice_ns = h->now_ns + HUB_ADVICE_PERIOD_NS;
+            }
         }
     }
     return st;
@@ -687,5 +918,6 @@ hub_status hub_close(hub *h)
 {
     hub_status st = close_storage(h);
 
-    return worse(st, log_counts(h, "final_counts", 1));
+    st = worse(st, log_counts(h, "final_counts", 1));
+    return worse(st, log_advice(h, "close"));
 }

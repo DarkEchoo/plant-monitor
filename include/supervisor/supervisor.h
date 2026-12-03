@@ -101,10 +101,11 @@ typedef enum {
  * or --help. Every "--" starts a child, so no child argument may be "--".
  * NAME is 1-16 of [a-z0-9_-] and unique; it names the child's log file.
  * ":last" stops the child after the others (the hub). ":once" starts it
- * but never restarts it automatically: until hub storage recovery exists,
- * plant-hub must run with ":once", because a restarted hub would meet its
- * own existing log (it refuses that log and exits 1, so nothing is
- * overwritten, but it would be retried forever).
+ * but never restarts it automatically. Storage recovery (#27) is merged:
+ * a restarted plant-hub reopens its own log, and refuses a damaged one
+ * (exit 1, file untouched), which is then retried with backoff (agreed on
+ * #32). Run the hub as "hub:last:once" until a hub restart under the
+ * supervisor has been checked on the Pi; drop ":once" before the soak.
  * ":hb=ROLE" (light, soil or hub) gives the child a heartbeat pipe on fd
  * 3 and appends "--heartbeat-fd 3" to its arguments, so with it a child
  * may have at most SUPERVISOR_MAX_ARGS - 2 arguments of its own. Each
