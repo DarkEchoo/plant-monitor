@@ -1,6 +1,7 @@
 #ifndef HUB_HUB_H
 #define HUB_HUB_H
 
+#include "analysis/plant_analysis.h"
 #include "ipc/wire.h"
 #include "sensors/capture.h"
 #include "storage/log_writer.h"
@@ -49,6 +50,14 @@
  *   not follow the last one accepted for that sensor is logged as a
  *   possible_gap (docs/design.md, "Finding missing readings").
  * - hub_close logs final_counts, the heartbeat counters at shutdown.
+ * - Analysis (analysis/plant_analysis.h): every accepted reading is also
+ *   given to the plant analysis, which starts empty at hub_open (nothing
+ *   is replayed after a restart). An "advice" line is logged with the
+ *   first heartbeat, then every HUB_ADVICE_PERIOD_NS with the first
+ *   heartbeat at or after each due time (so hub_wait_ns is unchanged),
+ *   and once more at hub_close (trigger=close). It names every setting
+ *   that is not calibrated yet (uncalibrated=...). With a failed clock
+ *   read it says advice=none reason=clock_unavailable instead.
  * - No reading is ever invented: a connection that ends with bytes of an
  *   incomplete message logs and counts them as a partial message, and a
  *   connection closed for any reason other than end-of-file logs that its
@@ -60,6 +69,7 @@
 #define HUB_FLUSH_AGE_NS UINT64_C(59000000000)          /* 59 s */
 #define HUB_DRAIN_LIMIT_NS UINT64_C(2000000000)         /* 2 s */
 #define HUB_FIRST_SEQUENCE UINT64_C(1)
+#define HUB_ADVICE_PERIOD_NS UINT64_C(60000000000)      /* 60 s */
 #define HUB_LOG_FILE_NAME "plant-0000000000000001.log"
 
 typedef enum {
@@ -137,6 +147,9 @@ typedef struct {
     uint64_t next_heartbeat_ns;
     int storage_failed;
     int log_failed;
+    plant_analysis analysis;     /* empty at every hub_open */
+    int analysis_ok;             /* 0: init refused; no advice lines */
+    uint64_t next_advice_ns;
 } hub;
 
 /*

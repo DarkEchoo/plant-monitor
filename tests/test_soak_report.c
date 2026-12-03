@@ -1434,12 +1434,82 @@ static void test_io(void)
     assert(open_fds() == fds);
 }
 
+/* without_inputs: text with every "report=inputs" line removed. */
+static void without_inputs(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+
+    while (*in != '\0') {
+        const char *nl = strchr(in, '\n');
+        size_t len = nl != NULL ? (size_t)(nl - in) + 1 : strlen(in);
+
+        if (strstr(in, " report=inputs ") == NULL ||
+            strstr(in, " report=inputs ") > in + len) {
+            assert(n + len < cap);
+            memcpy(out + n, in, len);
+            n += len;
+        }
+        in += len;
+    }
+    out[n] = '\0';
+}
+
+/*
+ * test_advice_lines_ignored: the hub's advice lines (plant analysis) have
+ * quoted notes with spaces. They must not change any section but the
+ * input line counts. The advice lines are SIMULATED-format text in a
+ * LIVE run, written here; no value is a measurement.
+ */
+static void test_advice_lines_ignored(void)
+{
+    static char plain[OUT_CAP];
+    static char with_advice[OUT_CAP];
+    soak_report *a = soak_report_create(10 * S, 60 * S);
+    soak_report *b = soak_report_create(10 * S, 60 * S);
+    unsigned k;
+
+    assert(a != NULL && b != NULL);
+    clean_run(a, "LIVE");
+    without_inputs(write_report(a), plain, sizeof plain);
+
+    clean_run(b, "LIVE");
+    for (k = 0; k < 3; k++) {
+        feed(b, SOAK_INPUT_HUB, "LIVE proc=hub event=advice mono_ns=%" PRIu64
+             " trigger=timer advice=COLLECTING "
+             "uncalibrated=light_target,soil_dry_threshold light_status=OK "
+             "light=INSUFFICIENT_DATA light_mlx_hours_24h=0 "
+             "light_coverage_pct_24h=0 light_mlx_hours_this_hour=4666 "
+             "light_saturated_24h=0 "
+             "light_days_judged=0 light_low_days=none "
+             "light_last_wall_ns=1700000160000000000 light_clock_untrusted=0 "
+             "light_ignored=0 soil_status=OK soil=AT_MOIST_REF "
+             "soil_median_counts=850 soil_readings_used=3 soil_trend=UNKNOWN "
+             "soil_trend_counts_per_hour=none "
+             "soil_last_wall_ns=1700000160000000000 soil_clock_untrusted=0 "
+             "soil_ignored=0 soil_air_ref_counts=322 "
+             "soil_moist_ref_counts=850 light_note=\"Light readings cover "
+             "under 80%% of the last 24 complete hours, so light is not "
+             "judged yet.\" "
+             "soil_note=\"Soil is at the moist reference, so no water is "
+             "needed now. This is not a sign of overwatering.\" "
+             "trend_note=\"\"", T0 + (60 * k + 1) * S);
+    }
+    feed(b, SOAK_INPUT_HUB, "LIVE proc=hub event=advice mono_ns=none "
+         "trigger=close advice=none reason=clock_unavailable mono_errno=22");
+    without_inputs(write_report(b), with_advice, sizeof with_advice);
+
+    assert(strcmp(plain, with_advice) == 0);
+    soak_report_destroy(a);
+    soak_report_destroy(b);
+}
+
 /* main: run every test. */
 int main(void)
 {
     test_kv();
     test_create_args();
     test_clean_run();
+    test_advice_lines_ignored();
     test_simulated_and_mixed();
     test_capture_killed();
     test_unknown_after_last_sync();
