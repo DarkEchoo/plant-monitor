@@ -76,8 +76,12 @@
  *
  * Socket options. Every socket is non-blocking and close-on-exec. SIGPIPE
  * is avoided with MSG_NOSIGNAL where it exists, else with SO_NOSIGPIPE
- * where that exists (macOS; not run there yet), and the program also
- * ignores SIGPIPE. When sndbuf_request_bytes > 0, SO_SNDBUF is requested before
+ * where that exists, and the program also ignores SIGPIPE. The
+ * SO_NOSIGPIPE branch is for macOS only: on Linux it is excluded by the
+ * preprocessor, so it has not been compiled or tested on Jesse's desktop,
+ * and nobody has built it on macOS yet.
+ *
+ * When sndbuf_request_bytes > 0, SO_SNDBUF is requested before
  * connecting; the requested and the actual (getsockopt) sizes are logged
  * on every connect. A failed setsockopt is logged and the kernel default
  * is used. A socket path that does not fit in sun_path (with its ending
