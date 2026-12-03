@@ -36,13 +36,15 @@ This file is a summary written only from the saved `.out`, `.err` and `.exit` fi
   - `damaged_end_offset` printed on any refusal (review S2);
   - stale start times on the lines after recovery (F1).
 
-**Recovery time.** These runs use synthetic SIMULATED logs, labelled as such, with a warm page cache. The hub was timed from launch to its `listening` line, twice per size:
+**Recovery time.** These runs use synthetic SIMULATED logs, labelled as such, with a warm page cache. They were rerun on 2026-12-03 at 04:01 UTC in the kept check folder (`evidence/n3-timing/`, packed as `n3-timing.tar.gz`, SHA-256 `b509e6646c952ebfd0dd893450a0e65609627e9cbcd4411098f7de3c8b2ca03d`; the generated logs are left out and can be rebuilt with its `make_sim_log.py`). The first timing run's raw files were deleted by mistake during cleanup, and its numbers agree with these. Two hub starts per size, measured two ways:
 
-| Records | Log size | Launch to listening |
-|---|---|---|
-| 20,000 (about one 48-hour soak) | 0.96 MB | 0.20 s |
-| 200,000 | 9.6 MB | 1.78 s |
-| 1,000,000 | 48 MB | 8.8 s |
+| Records | Log size | Launch to `listening` | Hub's `hub_start` to first `heartbeat` |
+|---|---|---|---|
+| 20,000 (about one 48-hour soak) | 0.96 MB | 205 / 206 ms | 175 / 176 ms |
+| 200,000 | 9.6 MB | 1,782 / 1,818 ms | 1,750 / 1,786 ms |
+| 1,000,000 | 48 MB | 8,830 / 8,801 ms | 8,806 / 8,771 ms |
+
+The last column also checks the F1 fix on the Pi: before it, the hub's own lines put the first heartbeat at the start time (0 ms), and now they show the real recovery time. Every run exited 0 with empty stderr.
 
 Cold-cache times were not measured, because dropping the cache needs sudo.
 
