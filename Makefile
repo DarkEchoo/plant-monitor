@@ -64,8 +64,9 @@ DUMP_TARGET := $(BUILD_DIR)/storage-dump
 # hub core: the one writer of the shared log (no socket, clock or signal).
 HUB_TEST_TARGET := $(BUILD_DIR)/test_hub
 HUB_SRCS := src/hub/hub.c src/ipc/wire.c src/storage/capture_record.c \
-	$(LOG_SRCS)
+	src/analysis/plant_analysis.c $(LOG_SRCS)
 HUB_HDRS := include/hub/hub.h include/ipc/wire.h \
+	include/analysis/plant_analysis.h \
 	include/storage/capture_record.h include/sensors/capture.h \
 	include/sensors/bh1750.h include/sensors/seesaw_soil.h \
 	include/sensors/i2c_transport.h $(LOG_HDRS)
@@ -128,11 +129,15 @@ all: $(TARGET) $(DIAG_TARGET) $(CAPTURE_PROG_TARGET) $(DUMP_TARGET) \
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(TARGET): src/main.c src/analysis.c include/analysis.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) src/main.c src/analysis.c -o $(TARGET)
+# Plant analysis (pure: no I/O, clock or heap; docs/design.md, "Analysis plan").
+ANALYSIS_SRCS := src/analysis/plant_analysis.c
+ANALYSIS_HDRS := include/analysis/plant_analysis.h include/storage/record.h
 
-$(TEST_TARGET): tests/test_analysis.c src/analysis.c include/analysis.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) tests/test_analysis.c src/analysis.c -o $(TEST_TARGET)
+$(TARGET): src/main.c $(ANALYSIS_SRCS) $(ANALYSIS_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/main.c $(ANALYSIS_SRCS) -o $(TARGET)
+
+$(TEST_TARGET): tests/test_analysis.c $(ANALYSIS_SRCS) $(ANALYSIS_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_analysis.c $(ANALYSIS_SRCS) -o $(TEST_TARGET)
 
 $(TRANSPORT_TEST_TARGET): tests/test_i2c_transport.c $(TRANSPORT_SRCS) $(TRANSPORT_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_i2c_transport.c $(TRANSPORT_SRCS) -o $(TRANSPORT_TEST_TARGET)

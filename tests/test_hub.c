@@ -1173,6 +1173,268 @@ static void test_heartbeat_counts(void)
     remove_temp();
 }
 
+/* send_reading: one valid SIMULATED reading with a chosen capture time
+ * and value on slot; the hub's status. */
+static hub_status send_reading(hub *h, int slot, uint8_t type, uint32_t seq,
+                               uint64_t mono_ns, uint32_t value)
+{
+    storage_record r;
+    uint8_t buf[WIRE_MESSAGE_SIZE_BYTES];
+
+    memset(&r, 0, sizeof r);
+    r.record_type = type;
+    r.flags = STORAGE_FLAG_VALID | STORAGE_FLAG_SIMULATED;
+    r.wall_clock_ns = WALL_NS + mono_ns;
+    r.monotonic_ns = mono_ns;
+    r.sensor_value = value;
+    r.source_sequence = seq;
+    assert(storage_record_encode(&r, buf) == STORAGE_RECORD_OK);
+    return hub_connection_data(h, slot, buf, sizeof buf);
+}
+
+/* count_of: how many times s occurs in the text log. */
+static unsigned count_of(FILE *log, const char *s)
+{
+    const char *p = read_text(log);
+    unsigned n = 0;
+
+    while ((p = strstr(p, s)) != NULL) {
+        n++;
+        p += strlen(s);
+    }
+    return n;
+}
+
+/* last_line_with: a copy of the last text line holding s, into out. */
+static void last_line_with(FILE *log, const char *s, char *out, size_t cap)
+{
+    const char *p = read_text(log);
+    const char *hit = NULL;
+    const char *start;
+    const char *end;
+
+    while ((p = strstr(p, s)) != NULL) {
+        hit = p;
+        p += strlen(s);
+    }
+    assert(hit != NULL);
+    start = hit;
+    while (start > text && start[-1] != '\n') {
+        start--;
+    }
+    end = strchr(hit, '\n');
+    assert(end != NULL && (size_t)(end - start) < cap);
+    memcpy(out, start, (size_t)(end - start));
+    out[end - start] = '\0';
+}
+
+/*
+ * test_advice_lines: an advice line with the first heartbeat, then only
+ * every 60 s, and at close. With SIMULATED readings at the measured moist
+ * reference (850) the soil is AT_MOIST_REF, never a reason to water, and
+ * the line names every setting that is not calibrated.
+ */
+static void test_advice_lines(void)
+{
+    static hub h;
+    char line[4096];
+    FILE *log = open_hub(&h);
+    int light = connect_slot(&h, 10);
+    int soil = connect_slot(&h, 11);
+    uint32_t i;
+
+    /* At open: one advice line, nothing seen yet. */
+    assert(count_of(log, "event=advice ") == 1);
+    assert(has(log, "event=advice mono_ns=100000000000 trigger=timer "
+                    "advice=NO_DATA "
+                    "uncalibrated=light_target,soil_dry_threshold "
+                    "light_status=NEVER_SEEN light=UNAVAILABLE "));
+    assert(has(log, "soil_median_counts=none soil_readings_used=0 "
+                    "soil_trend=UNKNOWN soil_trend_counts_per_hour=none "
+                    "soil_last_wall_ns=none soil_clock_untrusted=none "));
+    assert(has(log, " light_last_wall_ns=none light_clock_untrusted=none "));
+
+    /* Readings: light every 10 s and three soil readings of 850. */
+    for (i = 1; i <= 6; i++) {
+        hub_set_time(&h, T0 + i * 10 * SEC, 0);
+        assert(send_reading(&h, light, STORAGE_RECORD_TYPE_LIGHT, i,
+                            T0 + i * 10 * SEC, 336000) == HUB_OK);
+        if (i % 2 == 0) {
+            assert(send_reading(&h, soil, STORAGE_RECORD_TYPE_SOIL, i / 2,
+                                T0 + i * 10 * SEC, 850) == HUB_OK);
+        }
+        assert(hub_timers(&h) == HUB_OK);
+        /* The heartbeats at 10..50 s carry no advice line. */
+        assert(count_of(log, "event=advice ") == (i < 6 ? 1u : 2u));
+    }
+    last_line_with(log, "event=advice ", line, sizeof line);
+    assert(strstr(line, "mono_ns=160000000000 trigger=timer "
+                        "advice=COLLECTING ") != NULL);
+    /* All light so far is in the current hour (hour 0, T0 = 100 s): the
+     * 24 h total of complete hours is 0, and 50 s of 336 lx is reported
+     * apart: 336,000 x 50,000 / 3,600,000 = 4666 mlx-h. */
+    assert(strstr(line, " light_status=OK light=INSUFFICIENT_DATA "
+                        "light_mlx_hours_24h=0 light_coverage_pct_24h=0 "
+                        "light_mlx_hours_this_hour=4666 ") != NULL);
+    assert(strstr(line, " light_low_days=none ") != NULL);
+    assert(strstr(line, " light_last_wall_ns=1700000160000000000 "
+                        "light_clock_untrusted=0 light_ignored=0 ") != NULL);
+    assert(strstr(line, " soil_status=OK soil=AT_MOIST_REF "
+                        "soil_median_counts=850 soil_readings_used=3 ") != NULL);
+    assert(strstr(line, " soil_air_ref_counts=322 "
+                        "soil_moist_ref_counts=850 ") != NULL);
+    assert(strstr(line, " uncalibrated=light_target,soil_dry_threshold ")
+           != NULL);
+    assert(strstr(line, "not a sign of overwatering") != NULL);
+    assert(strstr(line, "cover under 80% of the last 24 complete hours")
+           != NULL);
+    assert(strstr(line, "advice=WATER") == NULL);
+    /* The whole line fits: it ends with the trend note's quote. */
+    assert(line[strlen(line) - 1] == '"');
+
+    assert(hub_connection_end(&h, light, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_connection_end(&h, soil, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    assert(count_of(log, "event=advice ") == 3);
+    assert(has(log, "event=advice mono_ns=160000000000 trigger=close "));
+    assert_every_line_simulated(log);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_advice_partial: with only the soil sensor sending, the advice is
+ * SOIL_ONLY; the light sensor is named NEVER_SEEN, not judged. With the
+ * probe in air (SIMULATED 322) it is CHECK_SOIL_PROBE.
+ */
+static void test_advice_partial(void)
+{
+    static hub h;
+    char line[4096];
+    FILE *log = open_hub(&h);
+    int soil = connect_slot(&h, 11);
+    uint32_t i;
+
+    for (i = 1; i <= 3; i++) {
+        hub_set_time(&h, T0 + i * SEC, 0);
+        assert(send_reading(&h, soil, STORAGE_RECORD_TYPE_SOIL, i,
+                            T0 + i * SEC, 850) == HUB_OK);
+    }
+    hub_set_time(&h, T0 + 60 * SEC, 0);
+    assert(hub_timers(&h) == HUB_OK);
+    last_line_with(log, "event=advice ", line, sizeof line);
+    assert(strstr(line, " advice=SOIL_ONLY ") != NULL);
+    assert(strstr(line, " light_status=NEVER_SEEN light=UNAVAILABLE ")
+           != NULL);
+    assert(strstr(line, "Light sensor unavailable") != NULL);
+
+    for (i = 4; i <= 6; i++) {
+        hub_set_time(&h, T0 + 60 * SEC + i * SEC, 0);
+        assert(send_reading(&h, soil, STORAGE_RECORD_TYPE_SOIL, i,
+                            T0 + 60 * SEC + i * SEC, 322) == HUB_OK);
+    }
+    hub_set_time(&h, T0 + 120 * SEC, 0);
+    assert(hub_timers(&h) == HUB_OK);
+    last_line_with(log, "event=advice ", line, sizeof line);
+    assert(strstr(line, " advice=CHECK_SOIL_PROBE ") != NULL);
+    assert(strstr(line, " soil=NEAR_AIR soil_median_counts=322 ") != NULL);
+
+    assert(hub_connection_end(&h, soil, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_advice_restart_empty: after a restart on an existing log the
+ * analysis starts empty; the stored readings are not replayed.
+ */
+static void test_advice_restart_empty(void)
+{
+    static hub h;
+    FILE *log;
+
+    first_run();   /* three light readings stored */
+    assert(reopen_hub(&h, &log) == HUB_OK);
+    assert(has(log, "event=advice mono_ns=101000000000 trigger=timer "
+                    "advice=NO_DATA "));
+    assert(has(log, " light_status=NEVER_SEEN "));
+    assert(hub_close(&h) == HUB_OK);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_advice_timing: advice rides on the heartbeat. A late hub_timers
+ * gives one advice line, and the next is due 60 s after the missed due
+ * time; it goes out with the first heartbeat at or after that time
+ * (here the heartbeats run at 85, 95, ... 125 s, so 120 s becomes
+ * 125 s). With a failed clock read the close line says the clock is
+ * unavailable instead of advising: every age would be wrong.
+ */
+static void test_advice_timing(void)
+{
+    static hub h;
+    FILE *log = open_hub(&h);   /* advice at T0; next due T0 + 60 s */
+
+    hub_set_time(&h, T0 + 75 * SEC, 0);   /* late; heartbeat next at 85 */
+    assert(hub_timers(&h) == HUB_OK);
+    assert(count_of(log, "event=advice ") == 2);
+    hub_set_time(&h, T0 + 115 * SEC, 0);  /* a heartbeat, advice not due */
+    assert(hub_timers(&h) == HUB_OK);
+    assert(count_of(log, "event=advice ") == 2);
+    hub_set_time(&h, T0 + 120 * SEC, 0);  /* due, but no heartbeat yet */
+    assert(hub_timers(&h) == HUB_OK);
+    assert(count_of(log, "event=advice ") == 2);
+    hub_set_time(&h, T0 + 125 * SEC, 0);  /* the next heartbeat */
+    assert(hub_timers(&h) == HUB_OK);
+    assert(count_of(log, "event=advice ") == 3);
+    assert(has(log, "event=advice mono_ns=225000000000 trigger=timer "));
+
+    hub_set_time(&h, 0, EINVAL);          /* a failed clock read */
+    assert(hub_close(&h) == HUB_OK);
+    assert(has(log, "event=advice mono_ns=none trigger=close advice=none "
+                    "reason=clock_unavailable mono_errno=22\n"));
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_advice_wall_time_missing: a soil reading whose wall-clock read
+ * failed (TIME_UNAVAILABLE, wall 0, monotonic time present) is still
+ * used by the analysis, and its wall time is printed as none, never 0.
+ */
+static void test_advice_wall_time_missing(void)
+{
+    static hub h;
+    char line[4096];
+    storage_record r;
+    uint8_t buf[WIRE_MESSAGE_SIZE_BYTES];
+    FILE *log = open_hub(&h);
+    int soil = connect_slot(&h, 11);
+
+    memset(&r, 0, sizeof r);
+    r.record_type = STORAGE_RECORD_TYPE_SOIL;
+    r.flags = STORAGE_FLAG_VALID | STORAGE_FLAG_SIMULATED |
+              STORAGE_FLAG_TIME_UNAVAILABLE;
+    r.wall_clock_ns = 0;
+    r.monotonic_ns = T0 + SEC;
+    r.sensor_value = 850;
+    r.source_sequence = 1;
+    assert(storage_record_encode(&r, buf) == STORAGE_RECORD_OK);
+    hub_set_time(&h, T0 + SEC, 0);
+    assert(hub_connection_data(&h, soil, buf, sizeof buf) == HUB_OK);
+    assert(hub_connection_end(&h, soil, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    last_line_with(log, "event=advice ", line, sizeof line);
+    assert(strstr(line, " trigger=close ") != NULL);
+    assert(strstr(line, " soil_status=OK soil=COLLECTING ") != NULL);
+    assert(strstr(line, " soil_last_wall_ns=none soil_clock_untrusted=0 "
+                        "soil_ignored=0 ") != NULL);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
 /* test_names: stable text, and UNKNOWN for an out-of-range value. */
 static void test_names(void)
 {
@@ -1212,6 +1474,11 @@ int main(void)
     test_sync_time();
     test_possible_gap();
     test_heartbeat_counts();
+    test_advice_lines();
+    test_advice_partial();
+    test_advice_restart_empty();
+    test_advice_timing();
+    test_advice_wall_time_missing();
     test_names();
 
     puts("SIMULATED hub core tests passed (hand-built messages, fake "
