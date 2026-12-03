@@ -97,7 +97,8 @@
  * That is an observation, not a guaranteed bound on lost or unknown
  * readings: the kernel's accounting can differ by platform and version,
  * and readings also wait in hub memory and unsynchronized writes (design
- * "Where readings wait"). It must be measured on the Pi.
+ * "Where readings wait"). Measured on the Pi 3 B+ too (aarch64, Linux
+ * 6.18.50): the same 8192 bytes and 11 sends (design "Socket and messages").
  */
 #define CAPTURE_SOCKET_SNDBUF_REQUEST_BYTES 4096
 
