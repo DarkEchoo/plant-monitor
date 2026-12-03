@@ -41,7 +41,7 @@ static int real_fdatasync(int fd)
 
 const storage_log_sys storage_log_real_sys = {
     real_open_dir, real_open_append_at, fstat, pread, write,
-    real_fdatasync, fsync, close
+    real_fdatasync, fsync, close, ftruncate
 };
 
 /* log_result: build a writer result. */
@@ -83,16 +83,16 @@ static storage_log_result check_open(const storage_log_writer *w)
     return log_ok();
 }
 
-/* record_is_known: the record type is known and no reserved flag is set. */
-static int record_is_known(const storage_record *rec)
+/* storage_log_record_is_known: see log_writer_sys.h. */
+int storage_log_record_is_known(const storage_record *rec)
 {
     return rec->record_type >= STORAGE_RECORD_TYPE_LIGHT &&
            rec->record_type <= STORAGE_RECORD_TYPE_START &&
            (rec->flags & ~STORAGE_FLAGS_KNOWN) == 0;
 }
 
-/* name_is_simulated: file_name starts with STORAGE_LOG_SIMULATED_PREFIX. */
-static int name_is_simulated(const char *file_name)
+/* storage_log_name_is_simulated: see log_writer_sys.h. */
+int storage_log_name_is_simulated(const char *file_name)
 {
     return strncmp(file_name, STORAGE_LOG_SIMULATED_PREFIX,
                    sizeof STORAGE_LOG_SIMULATED_PREFIX - 1) == 0;
@@ -119,7 +119,7 @@ static storage_log_result check_tail(int fd, off_t size_bytes,
         return log_os_error(STORAGE_LOG_STAGE_READ_TAIL, errno);
     if ((size_t)n != sizeof tail ||
         storage_record_decode(tail, &last) != STORAGE_RECORD_OK ||
-        !record_is_known(&last))
+        !storage_log_record_is_known(&last))
         return log_status(STORAGE_LOG_BAD_TAIL);
     if (((last.flags & STORAGE_FLAG_SIMULATED) != 0) != simulated)
         return log_status(STORAGE_LOG_SIMULATED_MISMATCH);
@@ -153,7 +153,7 @@ storage_log_result storage_log_open_sys(storage_log_writer *w,
     if (w->is_open)
         return log_status(STORAGE_LOG_ALREADY_OPEN);
     w->fd = -1;
-    if (name_is_simulated(file_name) != (simulated != 0))
+    if (storage_log_name_is_simulated(file_name) != (simulated != 0))
         return log_status(STORAGE_LOG_SIMULATED_MISMATCH);
 
     dir_fd = sys->open_dir(dir_path);
@@ -280,7 +280,7 @@ storage_log_result storage_log_append(storage_log_writer *w,
     if (result.status != STORAGE_LOG_OK)
         return result;
 
-    if (!record_is_known(rec))
+    if (!storage_log_record_is_known(rec))
         return log_status(STORAGE_LOG_BAD_RECORD);
     rec_simulated = (rec->flags & STORAGE_FLAG_SIMULATED) != 0;
     if (rec_simulated != w->simulated)

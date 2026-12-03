@@ -42,9 +42,10 @@ RECORD_TEST_TARGET := $(BUILD_DIR)/test_storage_record
 RECORD_SRCS := src/storage/record.c src/storage/crc32.c
 RECORD_HDRS := include/storage/record.h include/storage/crc32.h
 LOG_TEST_TARGET := $(BUILD_DIR)/test_storage_log
-LOG_SRCS := src/storage/log_writer.c $(RECORD_SRCS)
-LOG_HDRS := include/storage/log_writer.h src/storage/log_writer_sys.h \
-	$(RECORD_HDRS)
+LOG_SRCS := src/storage/log_writer.c src/storage/recovery.c $(RECORD_SRCS)
+LOG_HDRS := include/storage/log_writer.h include/storage/recovery.h \
+	src/storage/log_writer_sys.h $(RECORD_HDRS)
+RECOVERY_TEST_TARGET := $(BUILD_DIR)/test_storage_recovery
 # capture -> storage: TEMPORARY per-sensor integration until the hub exists.
 CAPTURE_STORE_TEST_TARGET := $(BUILD_DIR)/test_capture_store
 CAPTURE_STORE_SRCS := src/capture_store.c src/storage/capture_record.c \
@@ -193,13 +194,17 @@ $(CAPTURE_SOCKET_TEST_TARGET): tests/test_capture_socket.c \
 $(LOG_TEST_TARGET): tests/test_storage_log.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_storage_log.c $(LOG_SRCS) -o $(LOG_TEST_TARGET)
 
+$(RECOVERY_TEST_TARGET): tests/test_storage_recovery.c $(LOG_SRCS) $(LOG_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_storage_recovery.c $(LOG_SRCS) \
+		-o $(RECOVERY_TEST_TARGET)
+
 test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(BH1750_TEST_TARGET) $(SOIL_TEST_TARGET) $(DIAG_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
-	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
-	$(CAPTURE_SOCKET_TEST_TARGET)
+	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
+	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
 	./$(LINUX_TEST_TARGET)
@@ -212,6 +217,7 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(CAPTURE_LOG_TEST_TARGET)
 	./$(RECORD_TEST_TARGET)
 	./$(LOG_TEST_TARGET)
+	./$(RECOVERY_TEST_TARGET)
 	./$(CAPTURE_STORE_TEST_TARGET)
 	./$(WIRE_TEST_TARGET)
 	./$(HUB_TEST_TARGET)
@@ -229,9 +235,9 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(BH1750_TEST_TARGET) $(SOIL_TEST_TARGET) $(DIAG_TEST_TARGET) \
 	$(CAPTURE_TEST_TARGET) $(CAPTURE_LINUX_TEST_TARGET) \
 	$(CAPTURE_ARGS_TEST_TARGET) $(CAPTURE_LOG_TEST_TARGET) \
-	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(CAPTURE_STORE_TEST_TARGET) \
-	$(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) $(HUB_LINUX_TEST_TARGET) \
-	$(CAPTURE_SOCKET_TEST_TARGET)
+	$(RECORD_TEST_TARGET) $(LOG_TEST_TARGET) $(RECOVERY_TEST_TARGET) \
+	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
+	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TRANSPORT_TEST_TARGET) && \
@@ -245,6 +251,7 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_LOG_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(RECORD_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(LOG_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(RECOVERY_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(CAPTURE_STORE_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(WIRE_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(HUB_TEST_TARGET) && \

@@ -141,7 +141,7 @@ A message is accepted only if all of these hold:
 * **Bad messages:** the hub logs the problem and closes only that connection. The other sensor keeps working.
 * **Data folder:** one existing, private folder holds the log, the socket, and a lock file. The hub takes a non-blocking `flock` before it removes an old socket or opens the log, so a second hub cannot use the same folder. If the lock is already taken, the new hub logs an error and exits. The lock stays open with close-on-exec, and the kernel releases it if the hub crashes. The lock file is never deleted. The hub removes the old path only if it is a socket. Both the hub and capture refuse a socket path that does not fit in `sun_path`, including its ending zero byte.
 * **Live and simulated data:** each uses its own folder. After taking the lock, the hub refuses to start if the folder has logs of the other type. It checks this before recovery, or anything else, changes the log files or socket.
-* **Startup:** the hub writes and flushes a START record before it accepts readings. Until recovery is built, each run needs a new data folder, because the writer refuses an old log.
+* **Startup:** the hub runs recovery (see "Recovery"), then writes and flushes a START record before it accepts readings. A folder can be reused: an existing log is recovered and its numbering continues.
 * **Timing:** the event loop wakes for socket activity, a 10-second heartbeat, and log flushes, even when no readings arrive. The first heartbeat is logged at startup. When the oldest unsaved record (`oldest_buffered_ns`) is 59 seconds old, the hub calls `storage_log_flush`, to leave some room before the 60-second deadline. It does not use `storage_log_flush_if_due` for this, because that call does nothing before 60 seconds. A slow disk write can still go past the deadline.
 * **Shutdown:** see "Planned shutdown" below. The hub blocks SIGTERM and SIGINT before it first checks the stop flag. It waits with `pselect`, which unblocks them only during the wait, so a stop signal cannot be missed just before it waits. `pselect` also works on macOS. Every descriptor it watches must be below `FD_SETSIZE`.
 * **Storage failure:** after a write or sync failure, the hub logs the error and the range of sequence numbers that may not be saved: `next_sequence - buffered_records` through `next_sequence - 1`. This includes the newest record if its append filled the batch and the flush failed. The hub closes the log, then exits with a nonzero status. It does not retry on the same open log. Recovery must run before that log is used again. Any other append error is logged as a rejected record.
@@ -308,12 +308,24 @@ The device requires continuous external power and has no built-in battery. A sud
 
 After the folder check in "Live and simulated data" passes, the hub:
 
-1. Scans the most recent log file, which is the one containing the highest valid sequence number. It never uses the wall clock to choose, because the Raspberry Pi's clock can be wrong after a power loss. It reads the file one 48-byte record at a time and checks the `PLNT` magic value, version, CRC, and sequence order.
+1. Scans the most recent log file, which is the one containing the highest valid sequence number. It never uses the wall clock to choose, because the Raspberry Pi's clock can be wrong after a power loss. It reads the file one 48-byte record at a time and checks the `PLNT` magic value, version, CRC, and sequence order. Until rotation exists there is only one file, `plant-0000000000000001.log` (or its `SIMULATED-` form).
 2. Keeps every valid record.
 3. Removes an incomplete or damaged end of the file with `ftruncate`, then syncs the file. A damaged record in the middle of the file is skipped and counted instead of deleting the valid records after it.
 4. Continues the sequence number from the last valid record.
 5. Records what recovery did in the logs: bytes removed, the byte offset of the damage, skipped records, and the last valid sequence number.
 6. Writes a START record so the analysis treats the time before it as a gap.
+
+**What counts as damage.** A record is damaged only if its magic value, version, or CRC fails. That is what an interrupted write leaves. A damaged record followed by a valid one is in the middle; damaged records after the last valid one, plus any partial record, are the damaged end.
+
+**Refused, not repaired** (agreed by both partners). Recovery changes nothing, logs the reason, and the hub exits nonzero when:
+
+* A record passes its CRC but cannot be ours: an unknown type or reserved flag, the other mode's `SIMULATED` flag, or a sequence number other than the file's first sequence plus the record's position. The writer gives every record the next number, so a torn write cannot cause these.
+* A non-empty file has no valid record. START is synced first, so we cannot show the file is ours.
+* The damaged end is longer than one batch plus a partial record (32 × 48 + 47 = 1,583 bytes). The writer syncs every batch and stops for good after a failed sync, so a crash or power loss can tear at most the last batch. Longer damage points to media corruption, and those bytes are evidence.
+
+**Sync even when nothing is removed.** After a crash (not a power loss), records the hub wrote but never synced can still be read from the page cache, so recovery keeps them. It then syncs the file before the new START, so every record before START is durable. This holds after a crash or a kill, not after an earlier failed `fdatasync`: Linux may already have dropped or cleaned those pages, so a later sync can succeed without saving them. After a storage failure, the unsaved range the hub logged (see "Storage failure") stays unknown even if recovery keeps records in it.
+
+**Reused numbers.** Readings that were in the writer batch when the hub was killed were never written, so their sequence numbers are given again after the new START (see "Finding missing readings"). A skipped middle record keeps its place in the file, so `storage-dump` still counts it as bad; the soak report compares that count with the hub's `store_recovery` line.
 
 ## Analysis plan
 

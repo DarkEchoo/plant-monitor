@@ -48,6 +48,7 @@ static struct {
     int write_errno;      /* nonzero: every write fails */
     int fdatasync_errno;  /* nonzero: every fdatasync fails */
     int close_errno;      /* nonzero: closing the log file fails */
+    int fsync_errno;      /* nonzero: every fsync (the directory) fails */
     int log_fd;           /* the log file's fd, once opened */
     unsigned writes;
     unsigned syncs;
@@ -96,6 +97,16 @@ static int fault_close(int fd)
     return rc;
 }
 
+/* fault_fsync: fail with fsync_errno, else the real call. */
+static int fault_fsync(int fd)
+{
+    if (fault.fsync_errno != 0) {
+        errno = fault.fsync_errno;
+        return -1;
+    }
+    return storage_log_real_sys.fsync(fd);
+}
+
 static storage_log_sys fault_sys;
 
 /* fault_reset: no failures; the table calls the real syscalls. */
@@ -108,6 +119,7 @@ static void fault_reset(void)
     fault_sys.write = fault_write;
     fault_sys.fdatasync = fault_fdatasync;
     fault_sys.close = fault_close;
+    fault_sys.fsync = fault_fsync;
 }
 
 /* ---- files and text ---- */
@@ -245,6 +257,71 @@ static int connect_slot(hub *h, int fd)
     assert(hub_connection_open(h, fd, &slot) == HUB_OK);
     assert(slot >= 0);
     return slot;
+}
+
+/* reopen_hub: a SIMULATED hub at T0 + 1 s on the existing temp_dir (a
+ * restart), with a fresh text log; the hub's status. */
+static hub_status reopen_hub(hub *h, FILE **log)
+{
+    hub_start start;
+
+    *log = tmpfile();
+    assert(*log != NULL);
+    memset(&start, 0, sizeof start);
+    start.wall_ns = (int64_t)(WALL_NS + SEC);
+    start.mono_ns = (int64_t)(T0 + SEC);
+    start.trust = CAPTURE_CLOCK_TRUSTED;
+    fault_reset();
+    return hub_open(h, *log, temp_dir, 1, &start, &fault_sys);
+}
+
+/* log_bytes: all of the SIMULATED shared log into buf; its length. */
+static size_t log_bytes(uint8_t *buf, size_t cap)
+{
+    char path[PATH_CAP];
+    FILE *f;
+    size_t n;
+
+    assert(snprintf(path, sizeof path, "%s/%s", temp_dir,
+                    hub_log_file_name(1)) > 0);
+    f = fopen(path, "rb");
+    assert(f != NULL);
+    n = fread(buf, 1, cap, f);
+    assert(!ferror(f) && fgetc(f) == EOF);
+    assert(fclose(f) == 0);
+    return n;
+}
+
+/* append_log: add len bytes of buf to the end of the shared log, as a
+ * crash in the middle of a write or a damaged disk could. */
+static void append_log(const uint8_t *buf, size_t len)
+{
+    char path[PATH_CAP];
+    FILE *f;
+
+    assert(snprintf(path, sizeof path, "%s/%s", temp_dir,
+                    hub_log_file_name(1)) > 0);
+    f = fopen(path, "ab");
+    assert(f != NULL);
+    assert(fwrite(buf, 1, len, f) == len);
+    assert(fclose(f) == 0);
+}
+
+/* first_run: open a hub, store light readings 1..3 (sequences 2..4
+ * after START), and stop it cleanly; the text log is closed. */
+static void first_run(void)
+{
+    static hub h;
+    FILE *log = open_hub(&h);
+    int light = connect_slot(&h, 10);
+    uint32_t i;
+
+    for (i = 1; i <= 3; i++) {
+        assert(send(&h, light, STORAGE_RECORD_TYPE_LIGHT, i) == HUB_OK);
+    }
+    assert(hub_connection_end(&h, light, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+    assert(fclose(log) == 0);
 }
 
 /* ---- tests ---- */
@@ -675,27 +752,217 @@ static void test_close_failures(void)
     remove_temp();
 }
 
-/* test_open_failure: an existing log is refused (no recovery yet). */
+/* test_open_failure: a storage failure while opening (here, a missing
+ * folder) is logged as store_error and fails the open. */
 static void test_open_failure(void)
 {
     static hub h;
     hub_start start;
-    FILE *log = open_hub(&h);
-    FILE *log2 = tmpfile();
+    char missing[PATH_CAP];
+    FILE *log = tmpfile();
 
-    assert(hub_close(&h) == HUB_OK);
-    assert(log2 != NULL);
+    assert(log != NULL);
+    make_temp_dir();
+    assert(snprintf(missing, sizeof missing, "%s/no-such-dir", temp_dir) >
+           0);
     memset(&start, 0, sizeof start);
     start.mono_ns = (int64_t)T0;
     start.wall_ns = (int64_t)WALL_NS;
-    assert(hub_open(&h, log2, temp_dir, 1, &start, NULL) ==
+    assert(hub_open(&h, log, missing, 1, &start, NULL) ==
            HUB_STORAGE_FAILED);
-    assert(has(log2, "event=store_error mono_ns=100000000000 op=open "
-                     "result=SEQUENCE "));
+    assert(has(log, "event=store_error mono_ns=100000000000 op=recover "
+                    "result=OS_ERROR stage=OPEN_DIR errno=2 "));
     assert(!h.writer.is_open);
     assert(hub_close(&h) == HUB_STORAGE_FAILED);
     assert(fclose(log) == 0);
-    assert(fclose(log2) == 0);
+    remove_temp();
+}
+
+/*
+ * test_writer_open_failure: recovery succeeds, but the writer's own open
+ * then fails (here, syncing the folder); it is logged as op=open, and no
+ * store_open line or START follows.
+ */
+static void test_writer_open_failure(void)
+{
+    static hub h;
+    hub_start start;
+    FILE *log = tmpfile();
+
+    assert(log != NULL);
+    make_temp_dir();
+    memset(&start, 0, sizeof start);
+    start.mono_ns = (int64_t)T0;
+    start.wall_ns = (int64_t)WALL_NS;
+    fault_reset();
+    fault.fsync_errno = EIO;
+    assert(hub_open(&h, log, temp_dir, 1, &start, &fault_sys) ==
+           HUB_STORAGE_FAILED);
+    assert(has(log, " result=OK stage=NONE errno=0 size_bytes=0 "));
+    assert(has(log, "event=store_error mono_ns=100000000000 op=open "
+                    "result=OS_ERROR stage=SYNC_DIR errno=5 "));
+    assert(!has(log, "event=store_open"));
+    assert(fault.writes == 0);
+    assert(!h.writer.is_open);
+    assert(hub_close(&h) == HUB_STORAGE_FAILED);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_restart_continues: a hub restarted on the same folder recovers
+ * the log, keeps every record, writes START at the next sequence and
+ * numbers new readings after it.
+ */
+static void test_restart_continues(void)
+{
+    static hub h;
+    storage_record recs[MAX_RECORDS];
+    FILE *log;
+    int light;
+
+    first_run();   /* makes temp_dir */
+    assert(reopen_hub(&h, &log) == HUB_OK);
+    assert(has(log, "event=store_recovery mono_ns=101000000000 "
+                    "file=SIMULATED-plant-0000000000000001.log result=OK "
+                    "stage=NONE errno=0 size_bytes=192 valid_records=4 "
+                    "skipped_records=0 first_skipped_offset=none "
+                    "damaged_end_offset=none removed_bytes=0 "
+                    "last_valid_sequence=4 next_sequence=5"));
+    assert(has(log, "event=store_open mono_ns=101000000000 dir="));
+    assert(has(log, " first_sequence=5\n"));
+    assert(has(log, "event=store_sync mono_ns=101000000000 first_sequence=5 "
+                    "last_sequence=5 records=1 reason=start"));
+    assert(h.stored_through == 5 && h.writer.next_sequence == 6);
+
+    /* The new run's capture starts again at source sequence 1. */
+    light = connect_slot(&h, 10);
+    assert(send(&h, light, STORAGE_RECORD_TYPE_LIGHT, 1) == HUB_OK);
+    assert(has(log, "sensor=light sequence=6 source_sequence=1 valid=1"));
+    assert(hub_connection_end(&h, light, HUB_END_EOF, 0) == HUB_OK);
+    assert(hub_close(&h) == HUB_OK);
+
+    assert(read_records(recs, MAX_RECORDS) == 6);
+    assert(recs[0].record_type == STORAGE_RECORD_TYPE_START);
+    assert(recs[3].sequence == 4 && recs[3].source_sequence == 3);
+    assert(recs[4].record_type == STORAGE_RECORD_TYPE_START &&
+           recs[4].sequence == 5 && recs[4].monotonic_ns == T0 + SEC &&
+           recs[4].wall_clock_ns == WALL_NS + SEC);
+    assert(recs[5].sequence == 6 && recs[5].source_sequence == 1);
+    assert_every_line_simulated(log);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/* later_clock: a fake monotonic clock that reads T0 + 8 s, as if
+ * recovery took 7 s after a start read at T0 + 1 s. */
+static int later_clock(void *ctx, uint64_t *ns)
+{
+    (void)ctx;
+    *ns = T0 + 8 * SEC;
+    return 0;
+}
+
+/*
+ * test_restart_time_after_recovery: with a clock in hub_start, the lines
+ * from recovery on (store_recovery, store_open, the START sync and the
+ * first heartbeat) carry the time after recovery, not the start time;
+ * the START record keeps the clocks read at startup.
+ */
+static void test_restart_time_after_recovery(void)
+{
+    static hub h;
+    storage_record recs[MAX_RECORDS];
+    hub_start start;
+    FILE *log = tmpfile();
+
+    first_run();   /* makes temp_dir */
+    assert(log != NULL);
+    memset(&start, 0, sizeof start);
+    start.wall_ns = (int64_t)(WALL_NS + SEC);
+    start.mono_ns = (int64_t)(T0 + SEC);
+    start.read_clock = later_clock;
+    fault_reset();
+    assert(hub_open(&h, log, temp_dir, 1, &start, &fault_sys) == HUB_OK);
+    assert(has(log, "event=store_recovery mono_ns=108000000000 "));
+    assert(has(log, "event=store_open mono_ns=108000000000 "));
+    assert(has(log, "event=store_sync mono_ns=108000000000 first_sequence=5 "));
+    assert(has(log, "event=heartbeat mono_ns=108000000000 "));
+    assert(!has(log, "mono_ns=101000000000"));
+    assert(hub_close(&h) == HUB_OK);
+    assert(read_records(recs, MAX_RECORDS) == 5);
+    assert(recs[4].monotonic_ns == T0 + SEC);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_restart_after_torn_write: a damaged end (a damaged record and
+ * part of another) is cut, logged with its offset, and numbering
+ * continues after the last valid record.
+ */
+static void test_restart_after_torn_write(void)
+{
+    static hub h;
+    storage_record recs[MAX_RECORDS];
+    uint8_t junk[STORAGE_RECORD_SIZE_BYTES + 20];
+    FILE *log;
+
+    first_run();   /* makes temp_dir */
+    memset(junk, 0, sizeof junk);
+    append_log(junk, sizeof junk);
+    assert(reopen_hub(&h, &log) == HUB_OK);
+    assert(has(log, " result=OK stage=NONE errno=0 size_bytes=260 "
+                    "valid_records=4 skipped_records=0 "
+                    "first_skipped_offset=none damaged_end_offset=192 "
+                    "removed_bytes=68 last_valid_sequence=4 "
+                    "next_sequence=5"));
+    assert(hub_close(&h) == HUB_OK);
+    assert(read_records(recs, MAX_RECORDS) == 5);
+    assert(recs[4].record_type == STORAGE_RECORD_TYPE_START &&
+           recs[4].sequence == 5);
+    assert(fclose(log) == 0);
+    remove_temp();
+}
+
+/*
+ * test_restart_refused: a record that decodes but is out of place cannot
+ * come from a torn write: recovery refuses, the hub fails to open, and
+ * the file is left byte for byte as it was.
+ */
+static void test_restart_refused(void)
+{
+    static hub h;
+    uint8_t before[MAX_RECORDS * STORAGE_RECORD_SIZE_BYTES];
+    uint8_t after[MAX_RECORDS * STORAGE_RECORD_SIZE_BYTES];
+    uint8_t extra[STORAGE_RECORD_SIZE_BYTES];
+    storage_record r;
+    size_t len;
+    FILE *log;
+
+    first_run();   /* makes temp_dir */
+    memset(&r, 0, sizeof r);
+    r.record_type = STORAGE_RECORD_TYPE_LIGHT;
+    r.flags = STORAGE_FLAG_VALID | STORAGE_FLAG_SIMULATED;
+    r.sequence = 9;   /* the next would be 5 */
+    assert(storage_record_encode(&r, extra) == STORAGE_RECORD_OK);
+    append_log(extra, sizeof extra);
+    len = log_bytes(before, sizeof before);
+
+    assert(reopen_hub(&h, &log) == HUB_STORAGE_FAILED);
+    assert(has(log, " result=OUT_OF_PLACE stage=NONE errno=0 size_bytes=240 "
+                    "valid_records=4 "));
+    /* A refusal found no damaged end: the record at 192 is whole. */
+    assert(has(log, " damaged_end_offset=none removed_bytes=0 "));
+    assert(has(log, " next_sequence=none refused_offset=192"));
+    assert(has(log, "event=store_error mono_ns=101000000000 op=recover "
+                    "result=OUT_OF_PLACE "));
+    assert(!has(log, "event=store_open"));
+    assert(!h.writer.is_open);
+    assert(hub_close(&h) == HUB_STORAGE_FAILED);
+    assert(log_bytes(after, sizeof after) == len);
+    assert(memcmp(after, before, len) == 0);
+    assert(fclose(log) == 0);
     remove_temp();
 }
 
@@ -935,6 +1202,11 @@ int main(void)
     test_sync_failure_on_full_batch();
     test_close_failures();
     test_open_failure();
+    test_writer_open_failure();
+    test_restart_continues();
+    test_restart_time_after_recovery();
+    test_restart_after_torn_write();
+    test_restart_refused();
     test_text_log_failure();
     test_storage_loss_after_log_failure();
     test_sync_time();

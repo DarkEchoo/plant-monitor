@@ -798,7 +798,8 @@ static int fake_close(int fd)
 
 static const storage_log_sys fake_sys = {
     fake_open_dir, fake_open_append_at, fake_fstat, fake_pread, fake_write,
-    fake_fdatasync, fake_fsync, fake_close
+    fake_fdatasync, fake_fsync, fake_close,
+    NULL  /* ftruncate: recovery only; the writer must never call it */
 };
 
 /* open_fake: open through the fake table. */
