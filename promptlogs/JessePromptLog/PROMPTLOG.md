@@ -71,3 +71,79 @@ bug that you caught.
   - `transcripts/Jesse/M4/10052d42-7402-47f2-821c-6da86ebf0c25.jsonl` is a **CHECKPOINT**. This session was still running when it was copied, so the file ends before the commit, the push and the PR.
   - **Not committed yet, by my decision.** The checkpoint contains my personal email address in Claude Code's session metadata, and this repository is public. It stays local and untracked, as an unedited copy, until I decide how to submit it. My unpushed review-branch transcript (`91feebbe…`, commit `94cc120`) has the same issue.
   - `transcripts/Jesse/M4/agent-a9952362aa4826a30.jsonl` is the fresh-context reviewer's transcript. That agent had finished, so the copy is complete.
+
+## Episode: review of Michael's M4 stack (#21, #23, #24), 2026-12-02
+
+- **PRs, reviewed in dependency order, each at its own head and against its own base:**
+  - #21, hub and IPC design, `97bb00b`: https://github.com/DarkEchoo/plant-monitor/pull/21
+  - #23, shared wire v1 module, `f7ed847`, based on #21: https://github.com/DarkEchoo/plant-monitor/pull/23
+  - #24, the hub, `97f38e5`, based on #23: https://github.com/DarkEchoo/plant-monitor/pull/24
+- **My decision: approve all three.** I authorized Claude to submit the APPROVE reviews if its review supported them. Before each one it rechecked the head SHA, and each review is pinned to the commit it reviewed. Claude merged and retargeted nothing.
+- **#21:** my blockers B1–B3 (processing stages and loss classes, buffering and shutdown, the wire v1 contract) are resolved in `324e0d7`. Ownership is now marked agreed. Wire v1 reserves 0 as "missing", with the `stored_time` change. Non-blocking follow-ups for Michael:
+  - the hub should log the peer PID (`SO_PEERCRED`), which I asked for in M1;
+  - the soil recovery time (up to about 8 minutes) and the 15 s grace period should be described as provisional;
+  - the retry rule should list the exact errnos;
+  - one heading is empty, and some status text is out of date.
+- **#23:** the code matches the contract. Claude traced `storage_record_from_sample` against every rule and confirmed that any record the producer can build passes `wire_check`, so the sink can reuse the encoder as is. I approved the code, but the merge must wait for Michael's fresh-context review, which hadn't been run yet.
+- **#24:** no blockers. Should-fix: the hub doesn't log the peer PID. Nits: a test fails with an unclear message when `TMPDIR` is long, and the hub doesn't check that the data folder is private. The review report isn't committed under `docs/reviews/`, and the PR checklist is out of date.
+- **Agent mistake that Claude caught itself:** the first #24 test run failed because Claude had set `TMPDIR` to a long scratch path. The hub socket path came to 152 bytes, and the hub correctly refused it (`socket_path_too_long`). Claude found the cause in the hub's own log line before reporting anything. It reran with the default environment, the run passed, and it reported a test-message nit, not a hub bug.
+- **Evidence, all on my desktop (x86-64, not the Pi), in isolated worktrees:**
+  - #23: `make`, `make test`, `make asan` and `make memcheck` exited 0. All 14 test programs passed, and Valgrind was clean for 14 of 14.
+  - #24 alone, and #24 merged with `main` (adding #22): the same four checks exited 0. All 16 programs passed, and 34 of 34 Valgrind summaries were clean. `test_hub_linux` passed 10 of 10 repeats.
+  - Michael's Pi results are his own evidence, and we did not repeat them.
+- **Missing process records, as reported:**
+  - #23 has no fresh-context review yet;
+  - #24's review report isn't committed;
+  - #21's design changes after my review had no second agent review.
+
+## Episode: capture socket sink and `--hub-socket` (M4 step 3), 2026-12-02
+
+- **PR:** https://github.com/DarkEchoo/plant-monitor/pull/26 (draft). Branch `jesse/capture-socket`, based on `michael/wire-v1` (#23), because #23 isn't merged yet. Commits:
+  - `13723ed`: merges `main` (for #22) and nothing else;
+  - `8a608fa`: the sink;
+  - `fb60877`: the review record.
+
+  The PR is to be retargeted to `main` after #23 merges.
+- **Plan first:** I approved Claude's plan and branch strategy, with these clarifications:
+  - each reading gets one connect attempt if disconnected, plus at most one reconnect-and-resend, with no loops;
+  - every non-blocking connect result is handled explicitly, and an incomplete connection is closed, not kept;
+  - a small production `SO_SNDBUF`, with the requested and actual sizes logged;
+  - a test that sampled equals socket-accepted plus dropped, including when the text log fails.
+
+  Claude worked in a separate worktree and showed me the diff before any commit.
+- **Implementation decisions:**
+  - Encoding goes only through Michael's `wire_encode_sample`; the wire and storage formats are unchanged.
+  - The message is sent before the sample's text line (agreed M2).
+  - A resend happens only after `send()` returns −1 with `EPIPE`/`ECONNRESET`/`ENOTCONN`, and only once.
+  - `EAGAIN` or `EINTR` drops the reading and keeps the connection. A partial send closes it, and that reading is never sent again.
+  - Guarantee: the sender never resends a reading after any of its bytes were queued, so the sender itself adds no duplicates. **This is not an end-to-end exactly-once claim.**
+  - A text-log failure is fatal. A send failure never is.
+  - The production `SO_SNDBUF` request is 4096 bytes. **Observed on my desktop only:** the kernel reported 8192 and accepted 11 sends of 48 bytes, against 278 with the default. That's an observation, not a bound on lost readings.
+  - `capture_run` is unchanged. A new `capture_parse_args_output` takes exactly one of `--hub-socket` or `--store-dir`, and the existing parsers are unchanged.
+- **Agent mistakes caught during development:**
+  - **Descriptor baseline:** the test harness took its descriptor count after opening the test log, so the end-of-test check failed falsely. Fixed: a baseline at the start of each test, plus a second baseline taken once the log is open.
+  - **Mock script one reading short:** the capture_run test script had one reading too few for 8 heartbeats, and the mock device's close reported `CLOSE_FAILED`. Fixed to 8 readings, 8 heartbeats.
+  - **Exit status:** `rc |= …` in `capture_main.c` could turn a usage exit (2) into 3. Claude caught it in self-review before any test ran, and changed it back to `rc = 1`.
+  - **Mutation runner:** it counted a build failure as a caught mutation. Claude rechecked: one mutant didn't compile, so it rewrote that mutant to compile and confirmed that a test assertion catches it.
+- **Fresh-context review** (`docs/reviews/M4-capture-socket-agent-review.md`): no blockers.
+  - S1: `docs/design.md` says capture keeps the default `SO_SNDBUF`. Left for Michael, because that text is in #21; the PR asks him to decide.
+  - S2: no test checked the socket's non-blocking and close-on-exec flags. Fixed with assertions on the real socket.
+  - S3: on macOS, SIGPIPE could kill the test. Added `SO_NOSIGPIPE`, used only when `MSG_NOSIGNAL` is missing. **On Linux that branch is not compiled, so it has not been compiled or tested on my desktop, and nobody has built it on macOS yet.**
+  - S4: the send-before-log test couldn't detect the wrong order. Added `test_send_order`, which checks inside `send()` that the sample line hasn't been written yet.
+  - Every fix was re-checked against a broken version, which failed.
+- **Wording corrected at my request before the PR:**
+  - "no duplicates" was narrowed to the sender-side guarantee above;
+  - socket capacity is described as a desktop observation;
+  - in this follow-up, the SIGPIPE branch is described as not compiled or tested on Linux.
+- **Tests:** 16 tests in `test_capture_socket` and a new `test_output` in `test_capture_args`.
+  - The socket tests use the unchanged `capture_run` with a scripted BH1750 mock, real temporary Unix sockets checked with the hub's `wire_stream`, and a scripted syscall table for injected failures.
+  - Both new test files failed to build before their code existed.
+  - 17 deliberately broken versions of the sink each compiled, and each failed a test assertion.
+- **Evidence, on my desktop (x86-64, Linux 7.0, GCC 15.2.0, Valgrind 3.26.0), on the exact committed content:**
+  - `make`, `make test`, `make asan` and `make memcheck` all exited 0, with no warnings;
+  - 15 test programs passed, with no ASan/UBSan reports, and Valgrind was clean for 15 of 15;
+  - the socket tests passed 20 of 20 repeats;
+  - manual `plant-capture` runs used only usage errors and an absent bus (`--bus 4294967295`, checked with `stat` first).
+- **Limits:** desktop and SIMULATED evidence only. No Pi run, no live sensor, no run with Michael's real hub, and no soak. The macOS SIGPIPE branch is unverified.
+- **Not started:** the supervisor and the heartbeat pipe.
+- **Transcript:** this session's raw transcript and the reviewer agent's transcript are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed**, because the session metadata contains my personal email and this repository is public. The copies are checkpoints taken while the session was still running.
