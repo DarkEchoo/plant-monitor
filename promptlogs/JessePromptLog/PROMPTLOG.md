@@ -147,3 +147,59 @@ bug that you caught.
 - **Limits:** desktop and SIMULATED evidence only. No Pi run, no live sensor, no run with Michael's real hub, and no soak. The macOS SIGPIPE branch is unverified.
 - **Not started:** the supervisor and the heartbeat pipe.
 - **Transcript:** this session's raw transcript and the reviewer agent's transcript are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed**, because the session metadata contains my personal email and this repository is public. The copies are checkpoints taken while the session was still running.
+
+## Episode: supervisor core, crash recovery and two review rounds (M4), 2026-12-02 to 2026-12-03
+
+- **Request and plan:** I changed the priority to automatic crash recovery and recovery logging. Claude first inspected the repository, Michael's hub and storage code, the open PRs and the design, and proposed a plan with ownership boundaries. I approved the supervisor-core scope only:
+  - its own worktree, branch `jesse/supervisor-core`;
+  - provisional defaults: backoff 1 s doubling to 60 s, reset after 300 s healthy, retry indefinitely except documented configuration errors;
+  - a `supervisor.state` marker and the Linux parent-death signal.
+- **Conditions I set:**
+  - verify that exit 2 really means a configuration error in every supervised program before treating it as permanent;
+  - never permanently abandon a recoverable failure;
+  - make the marker safe against concurrent instances, and say it detects an unclean previous run, not why the run stopped;
+  - test the parent-death race;
+  - keep exit detection separate from hang detection;
+  - never restart the real hub on existing storage before Michael's recovery;
+  - draft, but don't post, a coordination message to Michael.
+- **What was built:** `plant-supervisor` in C, with fork/exec, `waitpid` and `pselect`.
+  - Each child gets its own process group, so Ctrl-C reaches only the supervisor, which stops the captures before the hub.
+  - A `flock` lock and an atomic state marker.
+  - Restart backoff, and a text log with LIVE/SIMULATED labels and monotonic times.
+  - It detects exits and signals only: **no hang detection** until the heartbeat contract is agreed with Michael.
+  - `NAME:once` disables restarts. **The hub must run as `hub:last:once`** until recovery (#27) is merged and its integration reviewed.
+- **Agent-introduced bugs, caught before any commit:**
+  - **By mutation testing:** a test that couldn't tell the stop being noted before or after reaping. Made deterministic with SIGSTOP and zombie waits.
+  - **By memcheck:** a stop deadline computed from a stale clock read.
+  - **By the fresh-context reviewers:** both blockers, below.
+- **Review round 1** (the first reviewer was stopped by accident and replaced): two blockers.
+  - **B1:** a child could swallow its parent-death SIGTERM and run orphaned.
+  - **B2:** a program that had already run was abandoned forever if one restart found the binary missing mid-rebuild.
+
+  Also S1–S3 and N1–N7. All were fixed except N5, the design.md heartbeat wording, which is left for Michael because his PRs edit that file.
+- **Review round 2**, at my request:
+  - it confirmed by experiment that B1 and B2 are resolved;
+  - it found the ASan-only test cleanup safe;
+  - it found a real exit-status bug: SIGPIPE killed the supervisor (status 141) when its output went to a closed pipe;
+  - plus an inherited blocked SIGTERM and some nits.
+
+  Each fix has a test that fails when the fix is reverted.
+- **Test-only problems I asked Claude to prove rather than assume:**
+  - **LeakSanitizer tracer strays.** "Disabling leak detection makes it go away" wasn't proof. Claude showed directly that the stray is LeakSanitizer's exit-time tracer (it is the fake child's `TracerPid`), and the reviewer added controls that isolate it. A later 1-in-10 ASan failure turned out to be the same tracer ending by SIGKILL. The ASan-only cleanup reaps only unregistered fake-child processes that ended in one of those two ways. Mutants that leak real supervisor children still fail under ASan.
+  - **After a reboot,** apport's core pipe made each deliberate crash take about 1 s, which broke the crash-restart test's 1 s reset window. The crashing test children are now not dumpable, and an abort takes 3–5 ms.
+- **Mutation testing, final:** 17 of 18 caught. The survivor is **S1** (restore the signal mask before the handlers): it was verified **by manual injection only**, with no automated test, because the window can only be reached by injecting a signal.
+- **Evidence, on my desktop only** (x86-64, Linux 7.0, GCC 15.2.0), on the proposed commit content, based on `main` 3fb5df4:
+  - `make`, `make test`, `make asan` and `make memcheck` all exited 0;
+  - 20 test programs passed, with no sanitizer reports, and 76 of 76 Valgrind summaries were clean;
+  - the supervisor process test passed 20 of 20 normal repeats and 30 of 30 ASan repeats with leak detection on.
+- **Process notes:**
+  - #21, #23, #24 and #26 merged while I worked, so the uncommitted work was backed up privately and moved onto the new `main` (a `Makefile` merge, verified line by line).
+  - A sync step once continued past a failed check, because `exit` inside a piped `while` loop doesn't stop the script. I interrupted it, and the step was rewritten to stop on failure.
+  - The coordination draft for Michael is saved privately and not posted.
+- **Limits:**
+  - no hang detection;
+  - no hub restart until recovery is reviewed;
+  - no Pi, live-sensor or soak run;
+  - the macOS path is not compiled or tested;
+  - whether systemd could replace mechanism E is unchecked against the course brief.
+- **Transcripts:** the raw session transcripts and the reviewer agents' transcripts are kept unedited, with SHA-256 checksums, in a private folder outside the repository. **They are not committed,** because the session metadata contains my personal email and this repository is public. The continuation session's copy is a checkpoint.

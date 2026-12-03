@@ -120,11 +120,21 @@ REPORT_HDRS := include/soak/report.h include/soak/report_io.h \
 	include/soak/kv.h include/storage/record.h include/storage/crc32.h
 REPORT_MAIN_TEST_TARGET := $(BUILD_DIR)/test_soak_report_main
 REPORT_PROG_TARGET := $(BUILD_DIR)/plant-soak-report
+SUPERVISOR_TARGET := $(BUILD_DIR)/plant-supervisor
+SUPERVISOR_TEST_TARGET := $(BUILD_DIR)/test_supervisor
+SUPERVISOR_LINUX_TEST_TARGET := $(BUILD_DIR)/test_supervisor_linux
+FAKE_CHILD_TARGET := $(BUILD_DIR)/test-fake-child
+SUPERVISOR_SRCS := src/supervisor/supervisor.c
+SUPERVISOR_HDRS := include/supervisor/supervisor.h
+SUPERVISOR_LINUX_SRCS := src/supervisor/supervisor_linux.c $(SUPERVISOR_SRCS)
+SUPERVISOR_LINUX_HDRS := include/supervisor/supervisor_linux.h \
+	src/supervisor/supervisor_linux_sys.h $(SUPERVISOR_HDRS)
 
 .PHONY: all test asan memcheck clean
 
 all: $(TARGET) $(DIAG_TARGET) $(CAPTURE_PROG_TARGET) $(DUMP_TARGET) \
-	$(HUB_PROG_TARGET) $(SOAK_PROG_TARGET) $(REPORT_PROG_TARGET)
+	$(HUB_PROG_TARGET) $(SOAK_PROG_TARGET) $(REPORT_PROG_TARGET) \
+	$(SUPERVISOR_TARGET)
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -168,6 +178,27 @@ $(CAPTURE_PROG_TARGET): $(CAPTURE_PROG_SRCS) $(CAPTURE_PROG_HDRS) | $(BUILD_DIR)
 
 $(DUMP_TARGET): src/storage/storage_dump_main.c $(RECORD_SRCS) $(RECORD_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) src/storage/storage_dump_main.c $(RECORD_SRCS) -o $(DUMP_TARGET)
+
+$(SUPERVISOR_TARGET): src/supervisor_main.c $(SUPERVISOR_LINUX_SRCS) \
+	$(SUPERVISOR_LINUX_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) src/supervisor_main.c $(SUPERVISOR_LINUX_SRCS) \
+		-o $(SUPERVISOR_TARGET)
+
+$(SUPERVISOR_TEST_TARGET): tests/test_supervisor.c $(SUPERVISOR_SRCS) \
+	$(SUPERVISOR_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_supervisor.c $(SUPERVISOR_SRCS) \
+		-o $(SUPERVISOR_TEST_TARGET)
+
+# test-fake-child stands in for plant-capture and plant-hub; it never
+# opens I2C or storage.
+$(FAKE_CHILD_TARGET): tests/fake_child.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/fake_child.c -o $(FAKE_CHILD_TARGET)
+
+$(SUPERVISOR_LINUX_TEST_TARGET): tests/test_supervisor_linux.c \
+	$(SUPERVISOR_LINUX_SRCS) $(SUPERVISOR_LINUX_HDRS) $(FAKE_CHILD_TARGET) \
+	| $(BUILD_DIR)
+	$(CC) $(CFLAGS) tests/test_supervisor_linux.c $(SUPERVISOR_LINUX_SRCS) \
+		-o $(SUPERVISOR_LINUX_TEST_TARGET)
 
 $(CAPTURE_STORE_TEST_TARGET): tests/test_capture_store.c $(CAPTURE_STORE_SRCS) \
 	$(CAPTURE_STORE_HDRS) | $(BUILD_DIR)
@@ -267,7 +298,8 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
 	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
 	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET) \
-	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET)
+	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) \
+	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	./$(TEST_TARGET)
 	./$(TRANSPORT_TEST_TARGET)
 	./$(LINUX_TEST_TARGET)
@@ -291,6 +323,8 @@ test: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	./$(SOAK_LINUX_TEST_TARGET)
 	./$(REPORT_TEST_TARGET)
 	./$(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET)
+	./$(SUPERVISOR_TEST_TARGET)
+	./$(SUPERVISOR_LINUX_TEST_TARGET)
 
 ASAN_FLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-fno-omit-frame-pointer -g
@@ -307,7 +341,8 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	$(CAPTURE_STORE_TEST_TARGET) $(WIRE_TEST_TARGET) $(HUB_TEST_TARGET) \
 	$(HUB_LINUX_TEST_TARGET) $(CAPTURE_SOCKET_TEST_TARGET) \
 	$(SOAK_PARSE_TEST_TARGET) $(SOAK_TEST_TARGET) $(SOAK_LINUX_TEST_TARGET) \
-	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET)
+	$(REPORT_TEST_TARGET) $(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) \
+	$(SUPERVISOR_TEST_TARGET) $(SUPERVISOR_LINUX_TEST_TARGET)
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(TRANSPORT_TEST_TARGET) && \
@@ -332,7 +367,9 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 		valgrind --leak-check=full --error-exitcode=1 ./$(SOAK_LINUX_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 ./$(REPORT_TEST_TARGET) && \
 		valgrind --leak-check=full --error-exitcode=1 --trace-children=yes \
-			./$(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET); \
+			./$(REPORT_MAIN_TEST_TARGET) $(REPORT_PROG_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_TEST_TARGET) && \
+		valgrind --leak-check=full --error-exitcode=1 ./$(SUPERVISOR_LINUX_TEST_TARGET); \
 	else \
 		echo "valgrind is not installed"; exit 1; \
 	fi
