@@ -1133,6 +1133,62 @@ static pid_t start_three(ctx *c, supervisor_options *o,
     return p;
 }
 
+/*
+ * test_hub_listed_first: the deployed order (deploy/systemd): hub:last is
+ * listed FIRST, so it is started before the captures (children start in
+ * the order given), which narrows the window in which a capture's first
+ * reading finds no hub socket. ":last" still makes it stop AFTER both
+ * captures have exited. Starting first does not make the hub ready
+ * first: that is not checked here, and is not guaranteed.
+ */
+static void test_hub_listed_first(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char l_ev[PATH_CAP];
+    char s_ev[PATH_CAP];
+    char h_ev[PATH_CAP];
+    char line[1024];
+    uint64_t hub_start;
+    uint64_t light_start;
+    uint64_t soil_start;
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "hub:last", g_fake, (char *)ev(&c, "h", h_ev),
+                         "run",
+                         "--", "light", g_fake, (char *)ev(&c, "l", l_ev),
+                         "run",
+                         "--", "soil", g_fake, (char *)ev(&c, "s", s_ev),
+                         "run", NULL};
+
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(h_ev, "start ", NULL, 1, WAIT_MS));
+    assert(wait_lines(l_ev, "start ", NULL, 1, WAIT_MS));
+    assert(wait_lines(s_ev, "start ", NULL, 1, WAIT_MS));
+    /* started in the order given: the hub first */
+    assert(nth_line(c.log, "event=child_start ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " name=hub ") != NULL);
+    hub_start = field(line, " mono_ns=");
+    assert(nth_line(c.log, "event=child_start * name=light ", NULL, 1, line,
+                    sizeof line));
+    light_start = field(line, " mono_ns=");
+    assert(nth_line(c.log, "event=child_start * name=soil ", NULL, 1, line,
+                    sizeof line));
+    soil_start = field(line, " mono_ns=");
+    assert(hub_start <= light_start && light_start <= soil_start);
+    /* stopped as :last: after both captures have exited */
+    expect_clean_exit(&c, stop_sup(p));
+    expect_ordered_stop(&c, l_ev, s_ev, h_ev);
+    ctx_close(&c);
+}
+
 /* test_terminal_interrupt: Ctrl-C at a terminal sends SIGINT to the
  * whole foreground process group. Only the supervisor may get it (the
  * children are in their own groups); it then stops the captures before
@@ -2870,6 +2926,7 @@ int main(int argc, char **argv)
     test_fatal_error();
     test_sighup_stop();
     test_sighup_inherited_ignore();
+    test_hub_listed_first();
     test_terminal_interrupt();
 #ifdef __linux__
     test_group_sigterm();

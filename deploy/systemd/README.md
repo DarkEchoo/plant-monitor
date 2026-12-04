@@ -24,10 +24,21 @@ Michael installs and enables it on the Pi, which needs sudo.
 
 ```
 plant-supervisor --run-dir /var/lib/plant-monitor/run
+  -- hub:last:once  plant-hub --data-dir /var/lib/plant-monitor/data
   -- light  plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
   -- soil   plant-capture --sensor soil  --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
-  -- hub:last:once  plant-hub --data-dir /var/lib/plant-monitor/data
 ```
+
+- **Start order: the hub is listed first.** The supervisor starts its
+  children in the order given, so the hub is started before the
+  captures. `:last` still stops it after both captures.
+  - This reduces the start-up race; it does **not** guarantee the hub is
+    ready. The hub still has to recover its log and create its socket.
+  - A capture reading that finds no socket yet is dropped and logged
+    (`hub_drop reason=connect_failed`). There is no queue, by design.
+  - Integration testing on the desktop with the captures listed first
+    dropped each capture's first reading on every start.
+  - Keep this order when editing the unit, e.g. for Pi test 5.
 
 - `/var/lib/plant-monitor/{run,data}` are created by systemd, owned by
   `<user>`, mode 0700. The Pi's `/tmp` is RAM, so nothing is kept there.
@@ -107,6 +118,9 @@ label every result LIVE (real sensors) or SIMULATED.
    - SIGKILL each capture once: each restarts with backoff;
    - with `:once` removed for this test only, SIGKILL the hub once: it
      restarts, recovers its log, and numbering continues;
+   - `child_start` shows the hub first (the order given), and the
+     captures' first readings are stored, or any dropped one is logged as
+     `hub_drop reason=connect_failed` (started first is not ready first);
    - SIGTERM the supervisor: the captures stop first, then the hub, exit 0;
    - `storage-dump` and the soak report agree with what happened.
 3. **Heartbeats** (by hand, with `:hb=light` and `:hb=soil` on the

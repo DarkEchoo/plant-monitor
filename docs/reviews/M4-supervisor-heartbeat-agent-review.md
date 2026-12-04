@@ -231,3 +231,51 @@ The reviewer found no runtime path that now exits 2, no configuration path that 
   - One known skip: `test_start_retry` under Valgrind (ETXTBSY; Valgrind cannot continue after a failed `execve`).
 - `test_supervisor_linux` repeats: 5/5 normal, 3/3 ASan.
 - **Pi validation is Michael's:** the real `plant-capture` binary with sensors, the hub under the supervisor, and the service. Nothing here was run on the Pi.
+
+## Integration testing and the start-order fix (desktop, SIMULATED)
+
+**Trees tested:**
+- merged `main` `9b3065c`;
+- `main` + #33 `54f0a1d`: the merge tree equals #33's tree, so no local merge was needed.
+
+Michael's hub heartbeat sender had no branch yet. The captures were `test-capture-sim` (fake, always-failing I2C), exposed as `plant-capture` by a scratch symlink. The evidence is kept privately, outside the repository.
+
+**Results:**
+- **`main`:** `make`, `make test` (26), `make asan` and `make memcheck` (87/87 clean) all exited 0.
+  - **Scenario:**
+    - 3 hub SIGKILLs: each restarted and recovered, with continuous numbering.
+    - A damaged log (2000 bytes appended): refused with exit 1 and retried at 4, 8, 16 and 32 s, with the file unchanged. After the file was restored, the hub recovered.
+    - Ordered stop exit 0, and `storage-dump` PASS.
+  - **Not on `main`:** degraded logging, heartbeats and hang detection (all in #33).
+  - The first scenario run on `main` was invalid because of a bug in the author's script. It was kept and labelled.
+- **`main` + #33:**
+  - **Faults:**
+    - Captures sent their first heartbeats, then went DEGRADED without restarts.
+    - A light SIGKILL: crashed, then restarted.
+    - A soil SIGSTOP: `child_hung` 29.9 s later, SIGKILL 15.0 s after that, then restarted.
+    - 3 hub crashes, each recovered; `child_degraded` was logged for the hub; the refused log behaved as on `main`.
+    - Ordered stop: captures before the hub.
+  - **Storage:**
+    - No readings were stored in that faulted run. The first hub was SIGKILLed at about 56 s, before its 59 s batch flush, which is the documented SIGKILL loss. The report flagged it.
+    - A fault-free 75 s run stored 23 records (11 light, 11 soil). The soak report's cross-check matched.
+
+**Integration problem: start order.**
+- The supervisor starts children in the order given, and the unit listed the captures first.
+- Each capture's first reading came 1–3 ms before the hub listened, so it was dropped (`hub_drop reason=connect_failed`) on every start.
+
+**Fix, limited to the order:** the unit and the README now list `hub:last:once` first. No buffering was added, and the no-queue design is unchanged.
+
+**Measured on the desktop, 10 short runs each:**
+- hub first: 10/10 started hub, light, soil, with **0** dropped first readings;
+- captures first: 10/10 dropped both first readings;
+- all 20 runs stopped both captures before the hub (`:last`) and exited 0.
+
+**Not guaranteed:** starting first does not make the hub ready first. On a Pi, or with a large log to recover, a first reading can still be dropped and logged.
+
+`test_hub_listed_first` checks the start order and the `:last` stop order.
+
+**Checks after the start-order change:**
+- `systemd-analyze verify` is clean, both on the template and on a copy with the paths filled in.
+- `make`, `make test` (28 programs, including `test_hub_listed_first`), `make asan` and `make memcheck` (104 of 104 Valgrind summaries clean) all exited 0.
+- The supervisor process test passed 3/3 repeats.
+- Same single skip: `test_start_retry` under Valgrind.

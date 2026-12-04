@@ -270,3 +270,20 @@ bug that you caught.
   - **Proposed only:** a watchdog, log retention, rate limits (P1–P3).
   - **Mistakes during the work, both corrected:** my mutation cleanup missed a leftover process (the reviewer found it); a too-broad `pgrep -f` matched and killed my own shell once.
   - Details: `docs/reviews/M4-supervisor-heartbeat-agent-review.md`, round 3.
+- **Integration testing (2026-12-03, desktop, SIMULATED; not committed):**
+  - **Prompt (summarized):** test merged `main` separately from `main` plus the pending PRs, in two clean worktrees, with simulated crash/restart, heartbeat, degraded-state, shutdown, storage-recovery and soak-tool scenarios. No merge, push, service install or hardware.
+  - **Trees:** `main` `9b3065c`; `main` + #33 = `54f0a1d` (the merge tree equals #33's). The hub heartbeat sender has no branch yet (pending, Michael's).
+  - **Results:**
+    - `main`: all four make targets exit 0.
+    - `main` + #33: round-3 results reused; same code, proven by file times.
+    - Both trees: the scenarios passed. Crash restarts, a hang found and restarted, degraded captures not restarted, storage recovery and refusal with backoff, ordered stop, `storage-dump` PASS, and soak-report cross-checks matching after a fault-free run.
+  - **My mistake:** the first `main` scenario run was invalid because of a bug in my own script; it was kept and labelled.
+  - **Integration problem:** captures start before the hub, so each capture's first reading is dropped at every start. Fix proposed, not made.
+  - **Evidence:** `private-backups/2026-12-03-heartbeat-followup/integration/`.
+- **Start-order fix (2026-12-03):**
+  - **Prompt (summarized):** apply the hub-first start order and update the README examples; test that the hub starts first but stops last; no buffering, no change to the no-queue design; document that this reduces the race without guaranteeing it.
+  - **Done:**
+    - The unit and README list the hub first, with the limitation documented.
+    - `test_hub_listed_first` was added.
+    - Desktop measurement, 10 runs each: hub first gave 0 dropped first readings; captures first gave 2 per run. All runs stopped the hub last.
+    - Checks: see the review record.
