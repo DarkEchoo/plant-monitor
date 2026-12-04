@@ -149,6 +149,22 @@ A message is accepted only if all of these hold:
 
 Every system-call error is checked and logged. All output and logs are labeled `LIVE` or `SIMULATED`.
 
+### Hub heartbeats and a slow disk
+
+With `--heartbeat-fd N` (plant-supervisor adds `--heartbeat-fd 3` for a `NAME:hb=hub` child), the hub sends one contract v1 message (process 3, state `OK`) right after each `heartbeat` line in its text log: the first once START is synced, then every 10 seconds. It uses the shared encoder in `src/ipc/heartbeat.c`. A descriptor that is not open, not writable, or not a pipe is a configuration error: the hub logs `heartbeat_fd_invalid` and exits 2 before it takes the lock or touches the data folder. A full pipe (`EAGAIN`) skips that heartbeat and logs `heartbeat_pipe_full`. `EPIPE`, any other write error, or a short write logs `heartbeat_pipe_failed` and stops the hub with status 1, like any other fatal error.
+
+**Known risk: a slow disk can get a healthy hub killed and lose readings without a log line.** The hub is single-threaded. `storage_log_flush` (`write` and then `fdatasync`) runs inside the event loop: from the 59-second flush timer, when a batch fills, and at shutdown. While that call is blocked, no heartbeat is sent. The supervisor treats the hub as hung 30 seconds after its last valid heartbeat. Heartbeats are 10 seconds apart, so a stall of about 20 to 30 seconds is enough, depending on when it starts. The supervisor then sends SIGTERM and, 10 seconds later (the hub is a `:last` child), SIGKILL. The hub keeps SIGTERM blocked outside `pselect`. If the stall ends within those 10 seconds, the pending SIGTERM starts a planned shutdown at the next pass of the event loop. That shutdown must still finish (drain, final write and `fdatasync`, on the same slow disk) before the SIGKILL, which a late heartbeat does not cancel. Otherwise the SIGKILL ends the hub. If the blocked call is in an uninterruptible disk wait, the kill completes only when that wait ends.
+
+What a kill at that point can lose:
+
+* **The writer batch:** up to 32 records, or up to about 59 seconds of readings. If the stall was in `write`, records not yet written are lost. If it was in `fdatasync`, the written records are in the page cache: they survive the kill (recovery keeps them), but not a power loss.
+* **Socket queues and partial-message buffers:** everything the hub had not read yet is lost (see "Where readings wait").
+* **No hub log line names the lost range.** Under SIGKILL the hub cannot log its unsaved sequence range as it does after a storage error. The evidence is the supervisor's `child_hung` and `child_kill` lines, the next run's `store_recovery` line and START record (always a possible gap), and the report's source-sequence and time-gap checks across that START. After a restart, the hub's own `possible_gap` check starts fresh, so it does not cover this case. Readings still in flight are unknown losses (see "Loss classes").
+
+The same applies at startup: the first heartbeat goes out only after recovery and the START sync, so these must finish within the supervisor's 60-second first-heartbeat deadline.
+
+We accept this risk instead of keeping heartbeats going from a second thread. A heartbeat that keeps beating while storage is stuck would hide a genuinely stuck hub, and detecting that is the point. We have not measured how long `fdatasync` can stall on the Pi's microSD card. The `store_sync` lines from the 48-hour soak are where to check whether stalls come anywhere near 20 seconds. The systemd unit does not give the hub `:hb` yet, and it still runs the hub as `:once`. Both are changes to the shared deploy file, to be made after the hub's heartbeats are checked under the supervisor on the Pi.
+
 ### Where readings wait
 
 After a reading is socket-accepted, it can wait in four places before it is stored. None of them survives every failure:
@@ -237,6 +253,7 @@ Portable code can be tested quickly on a Mac, but a step is done only after `mak
 | Capture process | Process is killed or crashes          | Child exit status or missed heartbeat  | Restart the failed process without stopping the healthy process  | Exit status, backoff, and restart log           |
 | Hub             | Hub is stopped, or its socket is full | Failed connect or send in capture      | Drop and log the unsent reading, keep capturing, and try again at the next reading | Dropped source sequence numbers and errors |
 | Hub             | Process crashes or gets stuck | Exit status or missed heartbeats, once the supervisor exists | Supervisor restarts the hub, which runs recovery and writes a START record; the report marks a possible gap | Exit status or signal, restart log, and START record |
+| Hub             | A slow `write` or `fdatasync` blocks the event loop for 20-30 s or more | Supervisor finds no hub heartbeat for 30 s | SIGTERM, then SIGKILL 10 s later; restart (once `:once` is dropped) runs recovery and writes START. Up to 59 s of buffered readings may be lost (see "Hub heartbeats and a slow disk") | `child_hung` and `child_kill` lines, `store_recovery`, START record, report gap checks |
 | Hub             | Invalid message or second sender for a sensor | Hub message and connection checks | Close only that connection and keep the other sensor working | Rejection reason and count |
 | Storage         | Write is interrupted or incomplete    | Return value and recovery scan         | Ignore the incomplete final record and preserve valid records    | Recovery count and affected byte offset         |
 | Storage         | Write or `fdatasync` fails while the hub is running | Log writer error | Log the sequence range that may not be saved, then exit with an error | Error, stage, sequence range, and exit status |

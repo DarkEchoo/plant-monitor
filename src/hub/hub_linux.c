@@ -5,6 +5,7 @@
 #include "hub/hub_linux.h"
 
 #include "hub/hub.h"
+#include "ipc/heartbeat.h"
 #include "sensors/capture.h"
 #include "sensors/capture_linux.h"
 #include "storage/log_writer.h"
@@ -13,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -44,6 +46,9 @@ typedef struct {
     uint64_t accept_resume_ns;
     char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
     char lock_path[PATH_CAP];
+    int hb_fd;                  /* --heartbeat-fd, or -1; never closed */
+    uint64_t hb_sent;           /* heartbeat messages written */
+    uint64_t hb_skipped_full;   /* EAGAIN: skipped */
 } hub_proc;
 
 /* ---- small helpers ---- */
@@ -183,6 +188,128 @@ static int set_flags(int fd)
         return errno;
     }
     return 0;
+}
+
+/* ---- heartbeats to plant-supervisor ---- */
+
+/*
+ * check_heartbeat_fd: startup step 0 in hub_linux.h. Returns 0 (usable,
+ * now non-blocking, or no --heartbeat-fd), 2 (not usable: a
+ * configuration error) or 1 (a system call failed); all logged.
+ */
+static int check_heartbeat_fd(hub_proc *p)
+{
+    const char *reason = NULL;
+    const char *op = NULL;
+    struct stat st;
+    int err = 0;
+    int fl;
+
+    if (p->hb_fd < 0) {
+        return 0;
+    }
+    fl = fcntl(p->hb_fd, F_GETFL);
+    if (fl == -1) {
+        err = errno;
+        if (err == EBADF) {
+            reason = "not_open";
+        } else {
+            op = "fcntl_getfl";
+        }
+    } else if ((fl & O_ACCMODE) == O_RDONLY) {
+        reason = "not_writable";
+    } else if (fstat(p->hb_fd, &st) != 0) {
+        err = errno;
+        op = "fstat";
+    } else if (!S_ISFIFO(st.st_mode)) {
+        reason = "not_pipe";
+    } else if ((fl & O_NONBLOCK) == 0 &&
+               fcntl(p->hb_fd, F_SETFL, fl | O_NONBLOCK) == -1) {
+        err = errno;
+        op = "fcntl_setfl";
+    }
+    if (reason != NULL) {
+        (void)hub_logf(&p->core, "heartbeat_fd_invalid",
+                       " fd=%d reason=%s errno=%d note=\"configuration "
+                       "error: --heartbeat-fd must be the write end of a "
+                       "pipe\"", p->hb_fd, reason, err);
+        return 2;
+    }
+    if (op != NULL) {
+        (void)hub_logf(&p->core, "heartbeat_fd_error",
+                       " fd=%d op=%s errno=%d errno_text=\"%s\"", p->hb_fd,
+                       op, err, strerror(err));
+        return 1;
+    }
+    return hub_logf(&p->core, "heartbeat_fd",
+                    " fd=%d process=%s period_ns=%" PRIu64, p->hb_fd,
+                    heartbeat_process_name(HEARTBEAT_PROCESS_HUB),
+                    HUB_HEARTBEAT_PERIOD_NS) == HUB_OK ? 0 : 1;
+}
+
+/*
+ * send_heartbeat: one contract v1 message on the heartbeat pipe (none
+ * without --heartbeat-fd), stamped with the time on the heartbeat line
+ * just logged. Returns HUB_OK (also when the pipe was full and the
+ * message skipped), HUB_LOG_FAILED, or HUB_PROCESS_FAILED when the pipe
+ * failed (logged). See hub_linux.h.
+ */
+static hub_status send_heartbeat(hub_proc *p)
+{
+    uint8_t msg[HEARTBEAT_MESSAGE_BYTES];
+    uint64_t mono_ns = p->core.now_errno == 0 ? p->core.now_ns : 0;
+    ssize_t n;
+    int err;
+
+    if (p->hb_fd < 0) {
+        return HUB_OK;
+    }
+    if (heartbeat_encode(HEARTBEAT_PROCESS_HUB, HEARTBEAT_STATE_OK, mono_ns,
+                         msg) != 0) {
+        return failed_with(p, "heartbeat_pipe_failed", "encode", EINVAL);
+    }
+    do {
+        n = write(p->hb_fd, msg, sizeof msg);
+    } while (n < 0 && errno == EINTR);
+    if (n == (ssize_t)sizeof msg) {
+        p->hb_sent++;
+        return HUB_OK;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        err = errno;
+        p->hb_skipped_full++;
+        return hub_logf(&p->core, "heartbeat_pipe_full",
+                        " fd=%d errno=%d errno_text=\"%s\" sent=%" PRIu64
+                        " skipped_full=%" PRIu64 " note=\"the supervisor "
+                        "is not reading; this heartbeat was skipped\"",
+                        p->hb_fd, err, strerror(err), p->hb_sent,
+                        p->hb_skipped_full);
+    }
+    err = n < 0 ? errno : EIO;   /* a short write breaks the framing */
+    if (err == 0) {
+        err = EIO;
+    }
+    (void)hub_logf(&p->core, "heartbeat_pipe_failed",
+                   " fd=%d errno=%d errno_text=\"%s\" written=%zd sent=%"
+                   PRIu64 " skipped_full=%" PRIu64 " note=\"the hub stops "
+                   "(exit 1)\"", p->hb_fd, err, strerror(err), n,
+                   p->hb_sent, p->hb_skipped_full);
+    return HUB_PROCESS_FAILED;
+}
+
+/*
+ * run_timers: hub_timers, then a pipe heartbeat if it logged a heartbeat
+ * line (it moves next_heartbeat_ns exactly then).
+ */
+static hub_status run_timers(hub_proc *p)
+{
+    uint64_t due = p->core.next_heartbeat_ns;
+    hub_status st = hub_timers(&p->core);
+
+    if (fatal(st) || p->core.next_heartbeat_ns == due) {
+        return st;
+    }
+    return send_heartbeat(p);
 }
 
 /* ---- startup ---- */
@@ -675,7 +802,7 @@ static hub_status run_loop(hub_proc *p, const sigset_t *wait_mask)
                 return st;
             }
         }
-        st = hub_timers(&p->core);
+        st = run_timers(p);
         if (fatal(st)) {
             return st;
         }
@@ -761,6 +888,7 @@ int hub_run(const hub_options *opt, FILE *log)
     p.dir = opt->data_dir;
     p.lock_fd = -1;
     p.listen_fd = -1;
+    p.hb_fd = opt->heartbeat_fd;
     p.core.log = log;
     p.core.err = stderr;
     p.core.simulated = opt->simulated != 0;
@@ -769,6 +897,13 @@ int hub_run(const hub_options *opt, FILE *log)
     if (hub_logf(&p.core, "hub_start", " dir=%s mode=%s", p.dir,
                  p.core.simulated ? "SIMULATED" : "LIVE") != HUB_OK) {
         return 1;
+    }
+    /* Before anything is opened or changed, so a bad descriptor leaves
+     * nothing to undo. */
+    rc = check_heartbeat_fd(&p);
+    if (rc != 0) {
+        (void)hub_logf(&p.core, "exit", " status=%d", rc);
+        return rc;
     }
 
     memset(&ign, 0, sizeof ign);
@@ -819,7 +954,14 @@ int hub_run(const hub_options *opt, FILE *log)
         goto restore;
     }
     hub_set_clock(&p.core, mono_clock, &p);
-    st = listen_socket(&p, stale);
+    /* hub_open ends with hub_timers, which logs the first heartbeat line
+     * exactly when the clock read is good (storage and text log failures
+     * return before here); the pipe gets the matching first message. If
+     * hub_open ever does more after that call, re-check this. */
+    st = p.core.now_errno == 0 ? send_heartbeat(&p) : HUB_OK;
+    if (st == HUB_OK) {
+        st = listen_socket(&p, stale);
+    }
     if (st == HUB_OK) {
         st = run_loop(&p, &wait_mask);
         if (st == HUB_OK) {
@@ -840,7 +982,7 @@ restore:
 void hub_usage(FILE *out, const char *program)
 {
     fprintf(out,
-            "usage: %s --data-dir DIR [--simulated]\n"
+            "usage: %s --data-dir DIR [--simulated] [--heartbeat-fd N]\n"
             "\n"
             "Receive wire v1 readings from the capture processes on\n"
             "DIR/" HUB_SOCKET_NAME " and store them in one shared log in "
@@ -851,10 +993,41 @@ void hub_usage(FILE *out, const char *program)
             "                  there is recovered and continued.\n"
             "  --simulated     accept only SIMULATED readings (and write\n"
             "                  a SIMULATED- log); default LIVE only\n"
+            "  --heartbeat-fd N  send a 16-byte heartbeat (contract v1,\n"
+            "                  include/ipc/heartbeat.h) on pipe N, 3 or\n"
+            "                  more, with every 10 s heartbeat line.\n"
+            "                  plant-supervisor adds --heartbeat-fd 3\n"
+            "                  for a NAME:hb=hub child; without it none\n"
+            "                  is sent. N is set non-blocking. N not\n"
+            "                  open, not writable or not a pipe exits 2;\n"
+            "                  a heartbeat write failing while running\n"
+            "                  exits 1.\n"
             "  --help          show this text\n"
             "\n"
             "Stop with SIGTERM or SIGINT. Exit status: 0 after a clean\n"
-            "stop, 1 for any failure, 2 for a usage error.\n", program);
+            "stop, 1 for any failure, 2 for a usage error or an unusable\n"
+            "--heartbeat-fd.\n", program);
+}
+
+/*
+ * parse_fd: a decimal descriptor number from HUB_HEARTBEAT_FD_MIN to
+ * INT_MAX, digits only and no leading zero; -1 if s is anything else.
+ */
+static int parse_fd(const char *s)
+{
+    long v = 0;
+    size_t i;
+
+    if (s[0] < '1' || s[0] > '9') {
+        return -1;
+    }
+    for (i = 0; s[i] != '\0'; i++) {
+        if (s[i] < '0' || s[i] > '9' || v > (INT_MAX - (s[i] - '0')) / 10) {
+            return -1;
+        }
+        v = v * 10 + (s[i] - '0');
+    }
+    return v >= HUB_HEARTBEAT_FD_MIN ? (int)v : -1;
 }
 
 /* hub_parse_args: see hub_linux.h. */
@@ -865,6 +1038,7 @@ hub_args_result hub_parse_args(int argc, char **argv, hub_options *opt,
 
     opt->data_dir = NULL;
     opt->simulated = 0;
+    opt->heartbeat_fd = -1;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0) {
             return HUB_ARGS_HELP;
@@ -873,6 +1047,18 @@ hub_args_result hub_parse_args(int argc, char **argv, hub_options *opt,
             opt->simulated = 1;
         } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
             opt->data_dir = argv[++i];
+        } else if (strcmp(argv[i], "--heartbeat-fd") == 0 && i + 1 < argc) {
+            if (opt->heartbeat_fd >= 0) {
+                fprintf(err, "--heartbeat-fd may be given only once\n");
+                return HUB_ARGS_ERROR;
+            }
+            opt->heartbeat_fd = parse_fd(argv[++i]);
+            if (opt->heartbeat_fd < 0) {
+                fprintf(err, "--heartbeat-fd must be a decimal descriptor "
+                             "number from %d to %d, not '%s'\n",
+                        HUB_HEARTBEAT_FD_MIN, INT_MAX, argv[i]);
+                return HUB_ARGS_ERROR;
+            }
         } else {
             fprintf(err, "unknown or incomplete option: %s\n", argv[i]);
             return HUB_ARGS_ERROR;

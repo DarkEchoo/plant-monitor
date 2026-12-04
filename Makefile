@@ -73,10 +73,13 @@ HUB_HDRS := include/hub/hub.h include/ipc/wire.h \
 # plant-hub process: socket, event loop, signals (Linux; links capture_linux
 # for the clocks, clock trust and stop handlers).
 HUB_LINUX_TEST_TARGET := $(BUILD_DIR)/test_hub_linux
+# --heartbeat-fd: Jesse's heartbeat contract v1 encoder (src/ipc/heartbeat.c).
 HUB_LINUX_SRCS := src/hub/hub_linux.c src/sensors/capture_linux.c \
-	src/sensors/i2c_linux.c src/sensors/i2c_transport.c $(HUB_SRCS)
+	src/sensors/i2c_linux.c src/sensors/i2c_transport.c src/ipc/heartbeat.c \
+	$(HUB_SRCS)
 HUB_LINUX_HDRS := include/hub/hub_linux.h include/sensors/capture_linux.h \
-	src/sensors/capture_linux_sys.h include/sensors/i2c_linux.h $(HUB_HDRS)
+	src/sensors/capture_linux_sys.h include/sensors/i2c_linux.h \
+	include/ipc/heartbeat.h $(HUB_HDRS)
 HUB_PROG_TARGET := $(BUILD_DIR)/plant-hub
 # wire v1: the capture-to-hub message, shared by the capture sink and hub.
 WIRE_TEST_TARGET := $(BUILD_DIR)/test_wire

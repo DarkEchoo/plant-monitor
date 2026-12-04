@@ -4,6 +4,7 @@
 
 #include "hub/hub.h"
 #include "hub/hub_linux.h"
+#include "ipc/heartbeat.h"
 #include "ipc/wire.h"
 #include "storage/log_writer.h"
 #include "storage/record.h"
@@ -234,12 +235,13 @@ static int count_fds(void)
 }
 
 /*
- * start_hub: fork a child that runs hub_run on dir, logging to text.
- * With stop_first, the child blocks SIGTERM and raises it before
- * hub_run, so the stop is already pending when the hub starts waiting.
+ * start_hub_hb: fork a child that runs hub_run on dir, logging to text,
+ * with --heartbeat-fd hb_fd (-1: none). With stop_first, the child
+ * blocks SIGTERM and raises it before hub_run, so the stop is already
+ * pending when the hub starts waiting.
  */
-static pid_t start_hub(const char *dir, const char *text_file,
-                       int simulated, int stop_first)
+static pid_t start_hub_hb(const char *dir, const char *text_file,
+                          int simulated, int stop_first, int hb_fd)
 {
     pid_t pid = fork();
 
@@ -265,6 +267,7 @@ static pid_t start_hub(const char *dir, const char *text_file,
         }
         opt.data_dir = dir;
         opt.simulated = simulated;
+        opt.heartbeat_fd = hb_fd;
         before = count_fds();
         rc = hub_run(&opt, log);
         if (count_fds() != before) {
@@ -276,6 +279,13 @@ static pid_t start_hub(const char *dir, const char *text_file,
         _exit(rc);
     }
     return pid;
+}
+
+/* start_hub: start_hub_hb without a heartbeat descriptor. */
+static pid_t start_hub(const char *dir, const char *text_file,
+                       int simulated, int stop_first)
+{
+    return start_hub_hb(dir, text_file, simulated, stop_first, -1);
 }
 
 /* wait_exit: the child's exit status, or -1 (signal or timeout). */
@@ -974,10 +984,324 @@ static void test_args(void)
     assert(fclose(err) == 0);
 }
 
+/* parse_hb: hub_parse_args on "--data-dir /data --heartbeat-fd value". */
+static hub_args_result parse_hb(const char *value, hub_options *opt)
+{
+    char a0[] = "plant-hub";
+    char a1[] = "--data-dir";
+    char a2[] = "/data";
+    char a3[] = "--heartbeat-fd";
+    char a4[32];
+    char *argv[] = {a0, a1, a2, a3, a4, NULL};
+    FILE *err = tmpfile();
+    hub_args_result r;
+    int n = snprintf(a4, sizeof a4, "%s", value);
+
+    assert(n >= 0 && (size_t)n < sizeof a4);
+    assert(err != NULL);
+    r = hub_parse_args(5, argv, opt, err);
+    assert(fclose(err) == 0);
+    return r;
+}
+
+/*
+ * test_args_heartbeat_fd: --heartbeat-fd takes one decimal descriptor
+ * from 3 up (0-2 are stdin, stdout and stderr); without it the hub sends
+ * no heartbeats (heartbeat_fd -1).
+ */
+static void test_args_heartbeat_fd(void)
+{
+    static const char *const bad[] = {
+        "0", "1", "2", "-3", "+3", "03", "3x", "x", "", " 3",
+        "2147483648", "99999999999999999999"
+    };
+    char a0[] = "plant-hub";
+    char a1[] = "--data-dir";
+    char a2[] = "/data";
+    char a3[] = "--heartbeat-fd";
+    char a4[] = "3";
+    char a5[] = "4";
+    char *missing[] = {a0, a1, a2, a3, NULL};
+    char *twice[] = {a0, a1, a2, a3, a4, a3, a5, NULL};
+    char *none[] = {a0, a1, a2, NULL};
+    hub_options opt;
+    FILE *err = tmpfile();
+    size_t i;
+
+    assert(err != NULL);
+    assert(hub_parse_args(3, none, &opt, err) == HUB_ARGS_RUN);
+    assert(opt.heartbeat_fd == -1);
+    assert(parse_hb("3", &opt) == HUB_ARGS_RUN && opt.heartbeat_fd == 3);
+    assert(parse_hb("17", &opt) == HUB_ARGS_RUN && opt.heartbeat_fd == 17);
+    assert(parse_hb("2147483647", &opt) == HUB_ARGS_RUN &&
+           opt.heartbeat_fd == 2147483647);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        assert(parse_hb(bad[i], &opt) == HUB_ARGS_ERROR);
+    }
+    assert(hub_parse_args(4, missing, &opt, err) == HUB_ARGS_ERROR);
+    assert(hub_parse_args(7, twice, &opt, err) == HUB_ARGS_ERROR);
+    assert(fclose(err) == 0);
+}
+
+/* ---- heartbeats to plant-supervisor (--heartbeat-fd) ---- */
+
+/* pipe_nonblock: a pipe whose read end (fds[0]) is non-blocking. */
+static void pipe_nonblock(int fds[2])
+{
+    int fl;
+
+    assert(pipe(fds) == 0);
+    fl = fcntl(fds[0], F_GETFL);
+    assert(fl != -1 && fcntl(fds[0], F_SETFL, fl | O_NONBLOCK) == 0);
+}
+
+/*
+ * read_hb: wait for one whole 16-byte message on the non-blocking read
+ * end fd; 1 and the bytes in out, 0 at end-of-file, -1 on timeout.
+ */
+static int read_hb(int fd, uint8_t out[HEARTBEAT_MESSAGE_BYTES],
+                   long long wait_ms)
+{
+    long long end = now_ms() + wait_ms;
+    size_t have = 0;
+
+    while (now_ms() < end) {
+        ssize_t n = read(fd, out + have, HEARTBEAT_MESSAGE_BYTES - have);
+
+        if (n > 0) {
+            have += (size_t)n;
+            if (have == HEARTBEAT_MESSAGE_BYTES) {
+                return 1;
+            }
+            continue;
+        }
+        if (n == 0) {
+            assert(have == 0);   /* never a partial message */
+            return 0;
+        }
+        assert(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+        sleep_ms(10);
+    }
+    return -1;
+}
+
+/* decode_hub: the message must be a valid OK heartbeat from the hub. */
+static uint64_t decode_hub(const uint8_t msg[HEARTBEAT_MESSAGE_BYTES])
+{
+    heartbeat_message m;
+
+    assert(heartbeat_decode(msg, HEARTBEAT_PROCESS_HUB, &m) ==
+           HEARTBEAT_VALID);
+    assert(m.process == HEARTBEAT_PROCESS_HUB);
+    assert(m.state == HEARTBEAT_STATE_OK);
+    assert(m.mono_ns != 0);
+    return m.mono_ns;
+}
+
+/*
+ * test_heartbeat_pipe: with --heartbeat-fd the hub sends a valid
+ * contract v1 message (process 3, state OK) with its first heartbeat,
+ * well before the supervisor's 60 s startup deadline, then one every
+ * 10 s, one per text log heartbeat line. A hand-made blocking pipe is
+ * made non-blocking. A clean stop still exits 0 with no descriptor left
+ * open and sends no partial message.
+ */
+static void test_heartbeat_pipe(void)
+{
+    uint8_t msg[HEARTBEAT_MESSAGE_BYTES];
+    uint64_t first_ns;
+    uint64_t second_ns;
+    char want[96];
+    long long start;
+    int fds[2];
+    int n;
+    int messages = 2;
+    int fl;
+    pid_t pid;
+    int r;
+
+    make_temp_dir();
+    pipe_nonblock(fds);
+    fl = fcntl(fds[1], F_GETFL);
+    assert(fl != -1 && (fl & O_NONBLOCK) == 0);   /* the hub sets it */
+    start = now_ms();
+    pid = start_hub_hb(temp_dir, text_path, 1, 0, fds[1]);
+    n = snprintf(want, sizeof want, " event=heartbeat_fd mono_ns=");
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(wait_text(text_path, want));
+    /* The flag is on the pipe's shared open file description, so the
+     * parent sees what the hub set. */
+    fl = fcntl(fds[1], F_GETFL);
+    assert(fl != -1 && (fl & O_NONBLOCK) != 0);
+    n = snprintf(want, sizeof want, " fd=%d process=hub ", fds[1]);
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(text_has(text_path, want));
+    assert(close(fds[1]) == 0);   /* end-of-file once the hub exits */
+
+    assert(read_hb(fds[0], msg, WAIT_MS) == 1);
+    assert(now_ms() - start < 60000);
+    first_ns = decode_hub(msg);
+    /* Stamped with the time on its text log heartbeat line. */
+    n = snprintf(want, sizeof want, " event=heartbeat mono_ns=%llu ",
+                 (unsigned long long)first_ns);
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(wait_text(text_path, want));
+    wait_listening(text_path);
+
+    /* The next one comes on the 10 s schedule, not sooner. */
+    assert(read_hb(fds[0], msg, WAIT_MS) == 1);
+    second_ns = decode_hub(msg);
+    /* The schedule is anchored at the clock read before recovery and the
+     * START sync (hub_open), which is after the hub_start line; the first
+     * message is stamped after them. So the second is due 10 s after
+     * hub_start or later, which can be under 10 s after the first (seen
+     * under Valgrind), and must be well within the supervisor's 30 s. */
+    assert(second_ns >= mono_of(text_path, " event=hub_start ") + 10 * SEC);
+    assert(second_ns > first_ns);
+    assert(second_ns < first_ns + 15 * SEC);
+    n = snprintf(want, sizeof want, " event=heartbeat mono_ns=%llu ",
+                 (unsigned long long)second_ns);
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(wait_text(text_path, want));
+
+    assert(stop_hub(pid) == 0);
+    while ((r = read_hb(fds[0], msg, WAIT_MS)) == 1) {
+        (void)decode_hub(msg);
+        messages++;
+    }
+    assert(r == 0);
+    assert(close(fds[0]) == 0);
+    /* One pipe message per heartbeat line. */
+    assert(count_of(text_path, " event=heartbeat ") == messages);
+    assert(!text_has(text_path, " event=heartbeat_pipe_"));
+    assert(text_has(text_path, " event=exit mono_ns="));
+    assert(text_has(text_path, " status=0"));
+    assert_clean_after_stop();
+    remove_temp();
+}
+
+/*
+ * expect_bad_fd: the hub given descriptor fd exits 2 and logs reason,
+ * before it takes the lock or touches the data folder.
+ */
+static void expect_bad_fd(int fd, const char *reason)
+{
+    char want[64];
+    int n = snprintf(want, sizeof want, " reason=%s", reason);
+    pid_t pid;
+
+    assert(n > 0 && (size_t)n < sizeof want);
+    make_temp_dir();
+    pid = start_hub_hb(temp_dir, text_path, 1, 0, fd);
+    assert(wait_exit(pid) == 2);
+    assert(text_has(text_path, " event=heartbeat_fd_invalid "));
+    assert(text_has(text_path, want));
+    assert(text_has(text_path, " status=2"));
+    assert(!exists(temp_dir, HUB_LOCK_NAME));
+    assert(!exists(temp_dir, HUB_SOCKET_NAME));
+    assert(!exists(temp_dir, "SIMULATED-plant-0000000000000001.log"));
+    remove_temp();
+}
+
+/*
+ * test_heartbeat_bad_fd: a descriptor that is not open, is open only for
+ * reading, or is not a pipe is a configuration error: exit 2 (which the
+ * supervisor never restarts), nothing created in the data folder.
+ */
+static void test_heartbeat_bad_fd(void)
+{
+    char path[PATH_CAP];
+    int fds[2];
+    int closed;
+    int file;
+
+    /* High, so the child's own fopen cannot reuse the number. */
+    closed = FD_SCAN_MAX - 1;
+    assert(fcntl(closed, F_GETFD) == -1 && errno == EBADF);
+    expect_bad_fd(closed, "not_open");
+
+    assert(pipe(fds) == 0);
+    expect_bad_fd(fds[0], "not_writable");
+    assert(close(fds[0]) == 0 && close(fds[1]) == 0);
+
+    make_temp_dir();
+    path_in(temp_dir, "not-a-pipe", path, sizeof path);
+    file = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(file >= 3);
+    assert(unlink(path) == 0 && rmdir(temp_dir) == 0);
+    expect_bad_fd(file, "not_pipe");
+    assert(close(file) == 0);
+}
+
+/*
+ * test_heartbeat_pipe_full: a supervisor that is not reading (the pipe
+ * is full) costs the hub only that heartbeat: heartbeat_pipe_full is
+ * logged, the hub keeps running and stops cleanly.
+ */
+static void test_heartbeat_pipe_full(void)
+{
+    uint8_t fill[4096];
+    int fds[2];
+    int fl;
+    pid_t pid;
+
+    make_temp_dir();
+    assert(pipe(fds) == 0);
+    fl = fcntl(fds[1], F_GETFL);
+    assert(fl != -1 && fcntl(fds[1], F_SETFL, fl | O_NONBLOCK) == 0);
+    memset(fill, 0, sizeof fill);
+    while (write(fds[1], fill, sizeof fill) > 0) {
+    }
+    assert(errno == EAGAIN || errno == EWOULDBLOCK);
+    /* Room for less than one message: the 16-byte write must fail. */
+    while (write(fds[1], fill, 1) == 1) {
+    }
+    assert(errno == EAGAIN || errno == EWOULDBLOCK);
+    pid = start_hub_hb(temp_dir, text_path, 1, 0, fds[1]);
+    assert(wait_text(text_path, " event=heartbeat_pipe_full "));
+    wait_listening(text_path);
+    assert(text_has(text_path, " skipped_full=1"));
+    assert(stop_hub(pid) == 0);
+    assert(!text_has(text_path, " event=heartbeat_pipe_failed "));
+    assert(close(fds[0]) == 0 && close(fds[1]) == 0);
+    assert_clean_after_stop();
+    remove_temp();
+}
+
+/*
+ * test_heartbeat_pipe_closed: with the supervisor gone (no reader), the
+ * write fails with EPIPE (SIGPIPE is ignored, so the hub is not killed):
+ * heartbeat_pipe_failed is logged and the hub exits 1, still closing
+ * its log and leaving no descriptor open.
+ */
+static void test_heartbeat_pipe_closed(void)
+{
+    char want[32];
+    int fds[2];
+    int n;
+    pid_t pid;
+
+    make_temp_dir();
+    assert(pipe(fds) == 0);
+    assert(close(fds[0]) == 0);
+    pid = start_hub_hb(temp_dir, text_path, 1, 0, fds[1]);
+    assert(wait_exit(pid) == 1);
+    assert(close(fds[1]) == 0);
+    n = snprintf(want, sizeof want, " errno=%d ", EPIPE);
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(text_has(text_path, " event=heartbeat_pipe_failed "));
+    assert(text_has(text_path, want));
+    assert(text_has(text_path, " event=store_close "));
+    assert(text_has(text_path, " status=1"));
+    assert(!exists(temp_dir, HUB_SOCKET_NAME));
+    remove_temp();
+}
+
 /* main: run every SIMULATED hub process test; abort on the first failure. */
 int main(void)
 {
     test_args();
+    test_args_heartbeat_fd();
     test_two_senders();
     test_bad_sender();
     test_partial_disconnect();
@@ -992,6 +1316,10 @@ int main(void)
     test_stop_under_load();
     test_line_times();
     test_socket_path();
+    test_heartbeat_pipe();
+    test_heartbeat_bad_fd();
+    test_heartbeat_pipe_full();
+    test_heartbeat_pipe_closed();
 
     puts("SIMULATED hub process tests passed (forked plant-hub core on real "
          "Unix-domain sockets in a temporary folder; hand-built messages; "
