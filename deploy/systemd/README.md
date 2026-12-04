@@ -122,18 +122,29 @@ also counts as a requested stop: it exits 0 and is **not** restarted.
 children in order. Each child gets SIGTERM from its parent-death signal,
 and systemd also cleans up what is left in the unit. On the desktop the
 fake children got SIGTERM at once and exited. Pi test 4 checks this:
-after `kill -9` of the supervisor, the hub's log must show a clean exit,
-and `storage-dump` must pass.
+after `kill -9` of the supervisor, the hub's log must show how the hub
+ended (a clean exit, or `stopping` with no `exit` line if systemd killed
+it), the next hub's `store_recovery` must be `result=OK`, and
+`storage-dump` must pass. A clean hub exit is **not** required.
 
-**Pi result (2026-12-04): FAILED; whether to fix the unit or accept the
-risk is not yet decided.** `storage-dump`
+**Decision (Michael and Jesse, 2026-12-04): keep `KillMode=mixed` and
+accept the risk below.** `KillMode=control-group` would give every
+process SIGTERM at once on each normal stop, losing the ordered stop
+(captures first, then the hub); `KillMode=process` would leave the old
+processes running while systemd starts a new supervisor. A supervisor
+crash shows in the next run as `previous_run state=unclean`; revisit the
+unit after the soak if one happens.
+
+**Pi result (2026-12-04), under the original criterion (clean hub exit
+required): FAILED.** `storage-dump`
 passed, but the hub did **not** exit cleanly: it logged `stopping
 reason=signal`, and in the same second systemd (`KillMode=mixed`, after
 the main process died) sent SIGKILL to `plant-hub` and the soil capture.
 No `store_close` or `exit` line. Nothing was lost that time, but a
 supervisor crash can lose the hub's unsaved batch (up to about 59 s of
-readings), its socket queues and partial messages. Whether to change the unit, or accept this and keep the
-criterion, is for both partners to decide before the soak. See
+readings), its socket queues and partial messages; the soak report
+shows such readings as not stored. Under the criterion above, this
+result passes. See
 `docs/reviews/M4-systemd-service-pi-results.md`.
 
 ## Install (Michael, on the Pi)
@@ -185,8 +196,14 @@ label every result LIVE (real sensors) or SIMULATED.
      reconnect it with the Pi off, and it returns to OK;
    - the same `kill -STOP` check for the hub: `child_hung name=hub`, a
      SIGKILL after 10 s, a restart that recovers the log, and a new
-     `heartbeat_first`. The captures' readings sent while the hub was
-     stopped are dropped and logged (`hub_drop`), not stored.
+     `heartbeat_first`. A capture reading whose send or connect fails
+     is logged as `hub_drop`. Readings the kernel accepted but the
+     stopped or killed hub never stored cannot be seen by the capture
+     (there are no acknowledgements, see docs/design.md): the soak
+     report counts them as `not_stored` (cause unknown), and they must
+     line up with the hub's hang and restart. (Changed 2026-12-04 by
+     Michael and Jesse: the earlier wording required a `hub_drop` line
+     for every such reading, which the design cannot give.)
 4. **The service** (as installed, unchanged):
    - `systemd-analyze verify` is clean; install and enable;
    - on a fresh install (no `/var/lib/plant-monitor` yet), the first start
@@ -325,7 +342,7 @@ that do not write to it: `storage-dump`, `plant-soak-report`, `less`,
 | Real capture code, fake I2C (SIMULATED) | `test_capture` `test_heartbeat_pipe`: the real `capture_run` with scripted I2C, the sender and a real pipe, decoded by the supervisor's reader. `test_supervisor_linux` `test_hb_capture_sim`: the real `plant-capture` main, built with a fake device that always fails (`test-capture-sim`, no `i2c_linux.c`), under the supervisor with `:hb=soil`: valid first heartbeat, DEGRADED without a restart, then `SIGSTOP` → hung → SIGKILL → restarted. | Desktop: pass |
 | Real `plant-capture` binary and sensors (LIVE) | Pi test 3 (2026-12-04): `heartbeat_first` within 60 s, 10 min with no hang, `kill -STOP` light: hung, SIGKILL after 15 s, restarted (`docs/reviews/M4-systemd-service-pi-results.md`). The soil-unplugged DEGRADED check is not done yet (needs power off). | Pi: pass, except DEGRADED **pending** |
 | Hub sender (SIMULATED) | #34: `test_hub_linux` and the hub tests, plus a 75 s run of `plant-hub --simulated` under the supervisor as `hub:last:once:hb=hub`: first heartbeat after 13.5 ms, 8 valid, no hang, clean stop (`docs/reviews/M4-hub-heartbeat-pi-results.md`). | Pi: pass |
-| Hub under the supervisor without `:once`, real sensors (LIVE) | Pi tests 2–4 (2026-12-04): SIGKILL and `kill -STOP` of the hub: restarted, log recovered, numbering continued; the installed service restarted after `kill -9` of the supervisor, but the hub was SIGKILLed by systemd instead of exiting cleanly (see above). Reboot and Wi-Fi-off not done yet. | Pi: pass, except **two criteria not met**: clean hub exit after a supervisor crash, and `hub_drop` for every reading lost while the hub was stopped (see the results file); reboot **pending** |
+| Hub under the supervisor without `:once`, real sensors (LIVE) | Pi tests 2–4 (2026-12-04): SIGKILL and `kill -STOP` of the hub: restarted, log recovered, numbering continued; the installed service restarted after `kill -9` of the supervisor, but the hub was SIGKILLed by systemd instead of exiting cleanly (see above). Reboot and Wi-Fi-off not done yet. | Pi: pass under the criteria as changed on 2026-12-04 (the two original criteria not met are recorded in the results file); reboot **pending** |
 
 ## Desktop evidence (SIMULATED, Ubuntu desktop, systemd 259, 2026-12-03)
 
