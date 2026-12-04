@@ -440,10 +440,17 @@ static void test_parse_help(void)
     assert(strstr(text, "NAME:once") != NULL);
     assert(strstr(text, "SIGINT         Ctrl-C at the terminal") != NULL);
     assert(strstr(text, "SIGHUP         terminal hangup") != NULL);
-    assert(strstr(text, "plant-hub until a hub restart under\n") != NULL);
-    assert(strstr(text, "the supervisor is checked on the Pi:\n") != NULL);
+    assert(strstr(text, "NAME:once      never restart this child "
+                        "automatically\n") != NULL);
     assert(strstr(text, "storage recovery") == NULL);   /* it exists now */
-    assert(strstr(text, "-- hub:last:once /path/to/plant-hub") != NULL);
+    /* The deployed unit (deploy/systemd): every child has a heartbeat,
+     * and the hub is restarted (no ":once"). */
+    assert(strstr(text, "hub:last:once") == NULL);
+    assert(strstr(text, "-- hub:last:hb=hub /path/to/plant-hub") != NULL);
+    assert(strstr(text, "-- light:hb=light /path/to/plant-capture "
+                        "--sensor light") != NULL);
+    assert(strstr(text, "-- soil:hb=soil /path/to/plant-capture "
+                        "--sensor soil") != NULL);
     assert(strstr(text, "NAME:hb=ROLE   ROLE is light, soil or hub") != NULL);
     assert(strstr(text, "--heartbeat-fd 3 (contract v1)") != NULL);
     assert(strstr(text, "60 s of its start, then within 30 s") != NULL);

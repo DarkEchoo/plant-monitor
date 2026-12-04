@@ -1,9 +1,13 @@
 # plant-monitor@.service: run plant-supervisor (and through it the two
 # capture processes and the hub) at boot, and restart the supervisor if
 # it fails or is killed. STATUS: the setup was agreed by Michael on PR
-# #32, 2026-12-03; not yet installed or tested on the Pi. See
-# deploy/systemd/README.md for installation (Michael, on the Pi) and the
-# tests needed before the soak.
+# #32, 2026-12-03; this is the configuration for the 48-hour soak
+# (every child with ":hb", the hub restarted like the others). It has
+# been checked with systemd-analyze verify on the Pi (systemd 257; see
+# docs/reviews/M4-systemd-soak-pi-results.md), but not yet installed or
+# tested there. See deploy/systemd/README.md for
+# installation (Michael, on the Pi), the tests needed before the soak,
+# and how to keep old evidence before a fresh run.
 #
 # Run ONE instance only: the paths under /var/lib/plant-monitor are fixed,
 # so a second instance would loop on lock_busy. The instance name is the
@@ -22,10 +26,13 @@
 #   the supervisor, so only the supervisor may get systemd's SIGTERM:
 #   KillMode=mixed (anything left at the end is SIGKILLed).
 #
-# The hub stays "hub:last:once" until hub recovery under the supervisor
-# is verified on the Pi and the refused-log policy is agreed. No child
-# has ":hb" yet: capture sends heartbeats (contract v1), but that is not
-# verified on the Pi, and the hub does not send them yet (Michael's part).
+# Every child has ":hb=ROLE" (contract v1, include/ipc/heartbeat.h): the
+# supervisor gives it a heartbeat pipe on fd 3 and appends
+# "--heartbeat-fd 3", and kills and restarts it if no valid heartbeat
+# arrives within 60 s of its start or 30 s of the last one. The hub has
+# no ":once": a hub that exits or hangs is restarted with backoff and
+# recovers its log; one that refuses a damaged log is retried and logged
+# as degraded (the agreed refused-log policy).
 
 [Unit]
 Description=Plant monitor supervisor (captures and hub) for %i
@@ -50,12 +57,12 @@ User=%i
 ExecStart=/bin/sh -c 'true >>/var/lib/plant-monitor/run/supervisor.log || exit 1; \
 exec /home/%i/plant-monitor/build/plant-supervisor \
     --run-dir /var/lib/plant-monitor/run \
-    -- hub:last:once /home/%i/plant-monitor/build/plant-hub \
+    -- hub:last:hb=hub /home/%i/plant-monitor/build/plant-hub \
         --data-dir /var/lib/plant-monitor/data \
-    -- light /home/%i/plant-monitor/build/plant-capture \
+    -- light:hb=light /home/%i/plant-monitor/build/plant-capture \
         --sensor light --bus 1 \
         --hub-socket /var/lib/plant-monitor/data/hub.sock \
-    -- soil /home/%i/plant-monitor/build/plant-capture \
+    -- soil:hb=soil /home/%i/plant-monitor/build/plant-capture \
         --sensor soil --bus 1 \
         --hub-socket /var/lib/plant-monitor/data/hub.sock \
     >>/var/lib/plant-monitor/run/supervisor.log 2>&1'

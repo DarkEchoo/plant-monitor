@@ -12,9 +12,9 @@
  * SIGCHLD), and a ":hb" child that is alive but sends no valid heartbeat
  * in time (see "Heartbeats" below). DOES NOT DETECT: a stuck child
  * started without ":hb". The heartbeat contract (ipc/heartbeat.h) was
- * agreed by Michael on PR #32, 2026-12-03. plant-capture sends
- * heartbeats (--heartbeat-fd); plant-hub does not yet, so the hub must not be given ":hb" until it
- * does (it would be found hung 60 s after every start).
+ * agreed by Michael on PR #32, 2026-12-03. plant-capture and plant-hub
+ * both send heartbeats (--heartbeat-fd), and the systemd unit starts
+ * every child with ":hb".
  *
  * Startup, in this order:
  * 1. Ignore SIGPIPE; catch SIGCHLD and three stop requests: SIGTERM
@@ -111,8 +111,8 @@
  *
  * Degraded children (any child). After SUPERVISOR_DEGRADED_FAILURES
  * failed runs in a row, child_degraded is logged once; it is still
- * retried with backoff. (Once the hub runs without ":once", a hub that
- * refuses a damaged log is retried like this; the supervisor never
+ * retried with backoff. (A hub without ":once", as in the systemd unit,
+ * that refuses a damaged log is retried like this; the supervisor never
  * touches the log file. With ":once" it is not retried at all.) A run
  * that lasts reset_after_ns logs child_recovered, while it runs or at
  * its end. The periodic heartbeat line counts degraded children (not
