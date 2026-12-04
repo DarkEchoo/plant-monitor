@@ -304,3 +304,15 @@ Write any summary separately from the raw files, and include:
 | soil-air / pot | B | | |
 
 Passing Part A shows basic communication and responsiveness only. Part B records observed responses. Neither establishes calibration, timing reliability, firmware behavior or the full measurement range. The 48-hour soak is a separate, later test.
+
+## systemd service tests (Pi tests 1–4 in deploy/systemd/README.md), 2026-12-04
+
+LIVE, both sensors, `main` at c8bb869. Full results, commands and the
+raw file locations: `docs/reviews/M4-systemd-service-pi-results.md`.
+Summary: build and all checks pass; the supervisor and the installed
+service start, restart and stop as designed with live sensors. **Two
+criteria not met** (decisions pending): after `kill -9` of the supervisor,
+systemd SIGKILLed the hub before it exited cleanly; and while the hub was
+stopped, 5 light and 1 soil readings were lost without a `hub_drop` line
+(the report still counts them). Not done yet: soil-unplugged
+DEGRADED check, reboot, Wi-Fi off, and the 48-hour soak.

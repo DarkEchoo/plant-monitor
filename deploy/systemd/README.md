@@ -121,10 +121,20 @@ also counts as a requested stop: it exits 0 and is **not** restarted.
 **If the supervisor itself crashes or is SIGKILLed,** it cannot stop its
 children in order. Each child gets SIGTERM from its parent-death signal,
 and systemd also cleans up what is left in the unit. On the desktop the
-fake children got SIGTERM at once and exited. **Not yet known:** whether
-systemd SIGKILLs a slow child (the hub finishing its writes) before it is
-done. Pi test 4 checks this: after `kill -9` of the supervisor, the hub's
-log must show a clean exit, and `storage-dump` must pass.
+fake children got SIGTERM at once and exited. Pi test 4 checks this:
+after `kill -9` of the supervisor, the hub's log must show a clean exit,
+and `storage-dump` must pass.
+
+**Pi result (2026-12-04): FAILED; whether to fix the unit or accept the
+risk is not yet decided.** `storage-dump`
+passed, but the hub did **not** exit cleanly: it logged `stopping
+reason=signal`, and in the same second systemd (`KillMode=mixed`, after
+the main process died) sent SIGKILL to `plant-hub` and the soil capture.
+No `store_close` or `exit` line. Nothing was lost that time, but a
+supervisor crash can lose the hub's unsaved batch (up to about 59 s of
+readings), its socket queues and partial messages. Whether to change the unit, or accept this and keep the
+criterion, is for both partners to decide before the soak. See
+`docs/reviews/M4-systemd-service-pi-results.md`.
 
 ## Install (Michael, on the Pi)
 
@@ -313,9 +323,9 @@ that do not write to it: `storage-dump`, `plant-soak-report`, `less`,
 | Fake-child tests (SIMULATED) | `test_supervisor_linux` `test_hb_*` and `test_degraded`: `test-fake-child` sends scripted messages to the real supervisor (healthy, silent, never, malformed, partial, closed pipe, DEGRADED, SIGKILL after an ignored SIGTERM, a stop during a hang). | Desktop: pass |
 | Capture sender unit tests (SIMULATED) | `test_capture_hb_pipe`: the sender with scripted writes (EINTR, EAGAIN, EPIPE, EIO, a short write) and a real pipe (full, then closed). `test_capture_args`: `--heartbeat-fd`. | Desktop: pass |
 | Real capture code, fake I2C (SIMULATED) | `test_capture` `test_heartbeat_pipe`: the real `capture_run` with scripted I2C, the sender and a real pipe, decoded by the supervisor's reader. `test_supervisor_linux` `test_hb_capture_sim`: the real `plant-capture` main, built with a fake device that always fails (`test-capture-sim`, no `i2c_linux.c`), under the supervisor with `:hb=soil`: valid first heartbeat, DEGRADED without a restart, then `SIGSTOP` → hung → SIGKILL → restarted. | Desktop: pass |
-| Real `plant-capture` binary and sensors | Pi test 3. Not possible on the desktop, because it would open `/dev/i2c-N`. | **Pending (Pi)** |
+| Real `plant-capture` binary and sensors (LIVE) | Pi test 3 (2026-12-04): `heartbeat_first` within 60 s, 10 min with no hang, `kill -STOP` light: hung, SIGKILL after 15 s, restarted (`docs/reviews/M4-systemd-service-pi-results.md`). The soil-unplugged DEGRADED check is not done yet (needs power off). | Pi: pass, except DEGRADED **pending** |
 | Hub sender (SIMULATED) | #34: `test_hub_linux` and the hub tests, plus a 75 s run of `plant-hub --simulated` under the supervisor as `hub:last:once:hb=hub`: first heartbeat after 13.5 ms, 8 valid, no hang, clean stop (`docs/reviews/M4-hub-heartbeat-pi-results.md`). | Pi: pass |
-| Hub under the supervisor without `:once`, real sensors | Pi tests 2–4. | **Pending (Pi)** |
+| Hub under the supervisor without `:once`, real sensors (LIVE) | Pi tests 2–4 (2026-12-04): SIGKILL and `kill -STOP` of the hub: restarted, log recovered, numbering continued; the installed service restarted after `kill -9` of the supervisor, but the hub was SIGKILLed by systemd instead of exiting cleanly (see above). Reboot and Wi-Fi-off not done yet. | Pi: pass, except **two criteria not met**: clean hub exit after a supervisor crash, and `hub_drop` for every reading lost while the hub was stopped (see the results file); reboot **pending** |
 
 ## Desktop evidence (SIMULATED, Ubuntu desktop, systemd 259, 2026-12-03)
 
