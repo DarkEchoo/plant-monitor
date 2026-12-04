@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "capture_hb_pipe.h"
 #include "capture_socket.h"
 #include "capture_store.h"
 #include "sensors/capture.h"
@@ -20,8 +21,12 @@
  * - --store-dir DIR: a capture_store sink, so every result goes to the
  *   text log and to this sensor's own storage log (TEMPORARY per-sensor
  *   storage; see capture_store.h).
- * Only this file reaches /dev/i2c-N, so the test suite never builds or
- * runs it.
+ * With --heartbeat-fd N (added by plant-supervisor for a ":hb" child),
+ * that sink is wrapped by capture_hb_pipe, which also sends one contract
+ * v1 heartbeat per tick on fd N (capture_hb_pipe.h).
+ * Only this file reaches /dev/i2c-N. The test suite runs it only as
+ * test-capture-sim, built with a fake device and without i2c_linux.c
+ * (tests/capture_sim_env.c).
  */
 
 /*
@@ -96,6 +101,7 @@ int main(int argc, char **argv)
     int exit_clock_err;
     static capture_store store;   /* holds the writer's batch buffer */
     static capture_socket sock;
+    static capture_hb_pipe hb;
     int err;
     int rc;
 
@@ -130,6 +136,20 @@ int main(int argc, char **argv)
     }
     capture_linux_env(&env);
 
+    /* Checked before any sink opens, so a bad descriptor leaves nothing
+     * to close. An invalid descriptor is a configuration error (exit 2,
+     * not restarted by plant-supervisor); a failed fcntl on a valid one
+     * is a runtime error (exit 1). */
+    if (output.heartbeat_fd >= 0) {
+        err = capture_hb_pipe_prepare_fd(output.heartbeat_fd);
+        if (err != 0) {
+            fprintf(stderr, "%s: --heartbeat-fd %d is not usable: %s\n",
+                    program, output.heartbeat_fd,
+                    err == EINVAL ? "not open for writing" : strerror(err));
+            return capture_hb_pipe_prepare_exit_status(err);
+        }
+    }
+
     if (output.hub_socket != NULL) {
         err = capture_socket_open(&sock, stdout, output.hub_socket, &cfg,
                                   &env, CAPTURE_SOCKET_SNDBUF_REQUEST_BYTES);
@@ -153,6 +173,20 @@ int main(int argc, char **argv)
         sink.emit_sample = capture_store_emit_sample;
         sink.emit_heartbeat = capture_store_emit_heartbeat;
         sink.ctx = &store;
+    }
+    if (output.heartbeat_fd >= 0) {
+        err = capture_hb_pipe_init(&hb, &sink, output.heartbeat_fd,
+                                   cfg.sensor, &env, stdout);
+        if (err != 0) {
+            fprintf(stderr, "%s: setting up heartbeats on fd %d failed: "
+                            "%s\n", program, output.heartbeat_fd,
+                    strerror(err));
+            (void)(output.hub_socket != NULL
+                       ? close_socket_sink(&sock, program)
+                       : close_store_sink(&store, program));
+            return 1;
+        }
+        sink = capture_hb_pipe_sink(&hb);
     }
 
     result = capture_run(&cfg, &env, &sink, &outcome);

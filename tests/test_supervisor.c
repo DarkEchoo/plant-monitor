@@ -331,6 +331,90 @@ static void test_parse_errors(void)
     expect_error(many_args, "at most 32 arguments");
 }
 
+/* test_parse_heartbeat: ":hb=ROLE" in any order with the other
+ * suffixes; it appends "--heartbeat-fd 3" and lowers the argument limit
+ * by two. */
+static void test_parse_heartbeat(void)
+{
+    char *args[] = {"s", "--run-dir", "d",
+                    "--", "light:hb=light", "./cap", "--sensor", "light",
+                    "--", "soil:hb=soil:once", "./cap",
+                    "--", "hub:last:hb=hub:once", "./hub", "--data-dir", "x",
+                    "--", "plain", "./p", NULL};
+    char *bad_role[] = {"s", "--run-dir", "d", "--", "a:hb=lamp", "./p",
+                        NULL};
+    char *empty_role[] = {"s", "--run-dir", "d", "--", "a:hb=", "./p",
+                          NULL};
+    char *no_eq[] = {"s", "--run-dir", "d", "--", "a:hb", "./p", NULL};
+    char *twice_hb[] = {"s", "--run-dir", "d", "--", "a:hb=hub:hb=hub",
+                        "./p", NULL};
+    char *trailing[] = {"s", "--run-dir", "d", "--", "a:last:", "./p",
+                        NULL};
+    char *hb_name[] = {"s", "--run-dir", "d", "--", ":hb=hub", "./p", NULL};
+    /* 5 words, (limit - 1) arguments, and the NULL: one over the ":hb"
+     * limit, which is two below the plain one. */
+    char *many_args[5 + SUPERVISOR_MAX_ARGS - 1 + 1];
+    supervisor_options opt;
+    char err[512];
+    int i;
+    int n = 0;
+
+    assert(parse(args, &opt, err, sizeof err) == SUPERVISOR_ARGS_RUN);
+    assert(opt.child_count == 4);
+    assert(opt.children[0].heartbeat_process == 1);
+    assert(opt.children[0].argc == 5);
+    assert(opt.children[0].argv[2] == args[7]);
+    assert(strcmp(opt.children[0].argv[3], "--heartbeat-fd") == 0);
+    assert(strcmp(opt.children[0].argv[4], "3") == 0);
+    assert(opt.children[0].argv[5] == NULL);
+    assert(opt.children[1].heartbeat_process == 2);
+    assert(opt.children[1].restart_once == 1);
+    assert(opt.children[1].argc == 3);
+    assert(strcmp(opt.children[2].name, "hub") == 0);
+    assert(opt.children[2].heartbeat_process == 3);
+    assert(opt.children[2].stop_last == 1 && opt.children[2].restart_once);
+    assert(opt.children[2].argc == 5);
+    assert(strcmp(opt.children[2].argv[3], "--heartbeat-fd") == 0);
+    assert(opt.children[3].heartbeat_process == 0);
+    assert(opt.children[3].argc == 1 && opt.children[3].argv[1] == NULL);
+
+    expect_error(bad_role, "child name");
+    expect_error(empty_role, "child name");
+    expect_error(no_eq, "child name");
+    expect_error(twice_hb, "child name");
+    expect_error(trailing, "child name");
+    expect_error(hb_name, "child name");
+    expect_error(bad_role, ":hb=light|soil|hub");
+
+    many_args[n++] = "s";
+    many_args[n++] = "--run-dir";
+    many_args[n++] = "d";
+    many_args[n++] = "--";
+    many_args[n++] = "a:hb=hub";
+    for (i = 0; i < SUPERVISOR_MAX_ARGS - 1; i++) {
+        many_args[n++] = "./p";
+    }
+    many_args[n] = NULL;
+    expect_error(many_args, "at most 30 arguments");
+    many_args[n - 1] = NULL;   /* exactly the limit is accepted */
+    assert(parse(many_args, &opt, err, sizeof err) == SUPERVISOR_ARGS_RUN);
+    assert(opt.children[0].argc == SUPERVISOR_MAX_ARGS);
+    assert(opt.children[0].argv[SUPERVISOR_MAX_ARGS] == NULL);
+}
+
+/* test_hung_policy: a hung run is restartable, named, and the deadlines
+ * default to the agreed contract's 60 s and 30 s. */
+static void test_hung_policy(void)
+{
+    supervisor_timing t;
+
+    assert(supervisor_should_restart(SUPERVISOR_END_HUNG) == 1);
+    assert(strcmp(supervisor_end_name(SUPERVISOR_END_HUNG), "hung") == 0);
+    supervisor_default_timing(&t);
+    assert(t.hb_first_ns == UINT64_C(60000000000));
+    assert(t.hb_timeout_ns == UINT64_C(30000000000));
+}
+
 /* test_parse_help: --help wins and writes nothing to err. */
 static void test_parse_help(void)
 {
@@ -338,7 +422,7 @@ static void test_parse_help(void)
     supervisor_options opt;
     char err[64];
     FILE *out = tmpfile();
-    char text[2048];
+    char text[4096];
     size_t n;
 
     assert(parse(args, &opt, err, sizeof err) == SUPERVISOR_ARGS_HELP);
@@ -347,6 +431,7 @@ static void test_parse_help(void)
     supervisor_usage(out, "plant-supervisor");
     rewind(out);
     n = fread(text, 1, sizeof text - 1, out);
+    assert(n < sizeof text - 1);   /* the whole text fit */
     text[n] = '\0';
     assert(fclose(out) == 0);
     assert(strstr(text, "Usage: plant-supervisor --run-dir DIR") != NULL);
@@ -359,6 +444,10 @@ static void test_parse_help(void)
     assert(strstr(text, "the supervisor is checked on the Pi:\n") != NULL);
     assert(strstr(text, "storage recovery") == NULL);   /* it exists now */
     assert(strstr(text, "-- hub:last:once /path/to/plant-hub") != NULL);
+    assert(strstr(text, "NAME:hb=ROLE   ROLE is light, soil or hub") != NULL);
+    assert(strstr(text, "--heartbeat-fd 3 (contract v1)") != NULL);
+    assert(strstr(text, "60 s of its start, then within 30 s") != NULL);
+    assert(strstr(text, "(child_degraded)") != NULL);
 }
 
 /* main: run every policy test. */
@@ -372,6 +461,8 @@ int main(void)
     test_exec_errno();
     test_parse_ok();
     test_parse_errors();
+    test_parse_heartbeat();
+    test_hung_policy();
     test_parse_help();
     puts("supervisor policy tests passed");
     return 0;

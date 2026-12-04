@@ -34,8 +34,12 @@
  * process makes itself a child subreaper (Linux), so children orphaned
  * by a killed P come back to it and can be checked and reaped.
  *
- * Every test here is about a child that EXITS or is KILLED. None tests a
- * stuck child: this version cannot detect one (no heartbeat pipe yet).
+ * Most tests are about a child that EXITS or is KILLED. The heartbeat
+ * tests (test_hb_*) use a ":hb" fake child that sends scripted messages
+ * of contract v1 (ipc/heartbeat.h) and stands in for a stuck program.
+ * test_hb_capture_sim runs the real plant-capture main with a fake,
+ * failing I2C device (test-capture-sim). The hub sends no heartbeats
+ * yet and is not tested here.
  */
 
 #define MS UINT64_C(1000000)
@@ -43,6 +47,7 @@
 #define PATH_CAP 512
 
 static char g_fake[PATH_CAP];
+static char g_capture_sim[PATH_CAP];   /* test-capture-sim, next to it */
 
 typedef struct {
     char dir[PATH_CAP];
@@ -71,6 +76,8 @@ static void fast_timing(supervisor_timing *t)
     t->heartbeat_ns = 200 * MS;
     t->stop_first_ns = 300 * MS;
     t->stop_last_ns = 300 * MS;
+    t->hb_first_ns = 600 * MS;
+    t->hb_timeout_ns = 400 * MS;
 }
 
 /* path_in: dir/name into out. */
@@ -501,6 +508,40 @@ static int g_p_ignore_hup;
 /* Likewise: P starts with SIGTERM blocked. */
 static int g_p_block_term;
 
+/*
+ * p_signal_start: give P (the supervisor under test) a controlled signal
+ * state instead of whatever this test program inherited. SIGHUP is SIG_DFL
+ * (SIG_IGN if g_p_ignore_hup), SIGINT, SIGTERM, SIGCHLD and SIGPIPE are
+ * SIG_DFL, and the mask is empty (only SIGTERM if g_p_block_term). Without
+ * this, running the suite under nohup (SIGHUP inherited as ignored) or
+ * with signals blocked changed what the tests checked. Returns 0, or -1.
+ */
+static int p_signal_start(void)
+{
+    static const int dfl_signals[] = {SIGINT, SIGTERM, SIGCHLD, SIGPIPE};
+    struct sigaction sa;
+    sigset_t mask;
+    size_t i;
+
+    memset(&sa, 0, sizeof sa);
+    if (sigemptyset(&sa.sa_mask) != 0) {
+        return -1;
+    }
+    sa.sa_handler = SIG_DFL;
+    for (i = 0; i < sizeof dfl_signals / sizeof dfl_signals[0]; i++) {
+        if (sigaction(dfl_signals[i], &sa, NULL) != 0) {
+            return -1;
+        }
+    }
+    sa.sa_handler = g_p_ignore_hup ? SIG_IGN : SIG_DFL;
+    if (sigaction(SIGHUP, &sa, NULL) != 0 || sigemptyset(&mask) != 0 ||
+        (g_p_block_term && sigaddset(&mask, SIGTERM) != 0) ||
+        sigprocmask(SIG_SETMASK, &mask, NULL) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 #ifdef __linux__
 /* pkill_fake: SIGKILL every process whose events file is in c's folder
  * (only used when a test is about to fail). Returns how many. */
@@ -582,14 +623,10 @@ static pid_t start_sup(const ctx *c, const supervisor_options *o,
         int after;
         int rc;
 
-        sigset_t term;
 
         if (log == NULL || efd < 0 || dup2(efd, STDERR_FILENO) < 0 ||
             close(efd) != 0 || setpgid(0, 0) != 0 ||
-            (g_p_ignore_hup && signal(SIGHUP, SIG_IGN) == SIG_ERR) ||
-            sigemptyset(&term) != 0 || sigaddset(&term, SIGTERM) != 0 ||
-            (g_p_block_term &&
-             sigprocmask(SIG_BLOCK, &term, NULL) != 0)) {
+            p_signal_start() != 0) {
             _exit(80);
         }
 #ifdef __linux__
@@ -1096,6 +1133,62 @@ static pid_t start_three(ctx *c, supervisor_options *o,
     return p;
 }
 
+/*
+ * test_hub_listed_first: the deployed order (deploy/systemd): hub:last is
+ * listed FIRST, so it is started before the captures (children start in
+ * the order given), which narrows the window in which a capture's first
+ * reading finds no hub socket. ":last" still makes it stop AFTER both
+ * captures have exited. Starting first does not make the hub ready
+ * first: that is not checked here, and is not guaranteed.
+ */
+static void test_hub_listed_first(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char l_ev[PATH_CAP];
+    char s_ev[PATH_CAP];
+    char h_ev[PATH_CAP];
+    char line[1024];
+    uint64_t hub_start;
+    uint64_t light_start;
+    uint64_t soil_start;
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "hub:last", g_fake, (char *)ev(&c, "h", h_ev),
+                         "run",
+                         "--", "light", g_fake, (char *)ev(&c, "l", l_ev),
+                         "run",
+                         "--", "soil", g_fake, (char *)ev(&c, "s", s_ev),
+                         "run", NULL};
+
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(h_ev, "start ", NULL, 1, WAIT_MS));
+    assert(wait_lines(l_ev, "start ", NULL, 1, WAIT_MS));
+    assert(wait_lines(s_ev, "start ", NULL, 1, WAIT_MS));
+    /* started in the order given: the hub first */
+    assert(nth_line(c.log, "event=child_start ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " name=hub ") != NULL);
+    hub_start = field(line, " mono_ns=");
+    assert(nth_line(c.log, "event=child_start * name=light ", NULL, 1, line,
+                    sizeof line));
+    light_start = field(line, " mono_ns=");
+    assert(nth_line(c.log, "event=child_start * name=soil ", NULL, 1, line,
+                    sizeof line));
+    soil_start = field(line, " mono_ns=");
+    assert(hub_start <= light_start && light_start <= soil_start);
+    /* stopped as :last: after both captures have exited */
+    expect_clean_exit(&c, stop_sup(p));
+    expect_ordered_stop(&c, l_ev, s_ev, h_ev);
+    ctx_close(&c);
+}
+
 /* test_terminal_interrupt: Ctrl-C at a terminal sends SIGINT to the
  * whole foreground process group. Only the supervisor may get it (the
  * children are in their own groups); it then stops the captures before
@@ -1404,9 +1497,10 @@ static void test_fatal_error(void)
     ctx_close(&c);
 }
 
-/* test_sighup: SIGHUP (the terminal closed) is an ordered stop; under
- * nohup (SIGHUP already ignored) it is ignored and supervision goes on. */
-static void test_sighup(void)
+/* test_sighup_stop: SIGHUP (the terminal closed) is an ordered stop.
+ * P starts with SIGHUP at SIG_DFL (p_signal_start), whatever this test
+ * program inherited, so this also passes when the suite runs under nohup. */
+static void test_sighup_stop(void)
 {
     ctx c;
     supervisor_options o;
@@ -1426,8 +1520,23 @@ static void test_sighup(void)
     assert(count_lines(c.log, "event=stop_requested", "signal=1") == 1);
     expect_ordered_stop(&c, l_ev, s_ev, h_ev);
     ctx_close(&c);
+}
+
+/* test_sighup_inherited_ignore: a supervisor that inherits SIGHUP as
+ * SIG_IGN (started under nohup) keeps ignoring it: supervision goes on. */
+static void test_sighup_inherited_ignore(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char l_ev[PATH_CAP];
+    char s_ev[PATH_CAP];
+    char h_ev[PATH_CAP];
+    int status;
+    pid_t p;
 
     ctx_open(&c);
+    fast_timing(&t);
     g_p_ignore_hup = 1;
     p = start_three(&c, &o, &t, l_ev, s_ev, h_ev);
     g_p_ignore_hup = 0;
@@ -1757,7 +1866,7 @@ static pid_t guard_getppid(void)
 static void test_child_guard(void)
 {
     supervisor_sys sys = {guard_set, guard_getppid, guard_hook, NULL,
-                          pselect};
+                          pselect, read};
 
     memset(&g_guard, 0, sizeof g_guard);
     g_guard.ppid = 42;
@@ -2001,6 +2110,774 @@ static void set_fake_path(const char *argv0)
     }
     assert(n > 0 && (size_t)n < sizeof g_fake);
     assert(access(g_fake, X_OK) == 0);
+    n = snprintf(g_capture_sim, sizeof g_capture_sim, "%.*s/test-capture-sim",
+                 (int)(strlen(g_fake) - strlen("/test-fake-child")), g_fake);
+    assert(n > 0 && (size_t)n < sizeof g_capture_sim);
+    assert(access(g_capture_sim, X_OK) == 0);
+}
+
+/* proc_fds: open descriptors of process pid (from /proc), or -1. */
+static int proc_fds(pid_t pid)
+{
+    char path[64];
+    DIR *d;
+    struct dirent *e;
+    int n = 0;
+
+    (void)snprintf(path, sizeof path, "/proc/%ld/fd", (long)pid);
+    d = opendir(path);
+    if (d == NULL) {
+        return -1;
+    }
+    while ((e = readdir(d)) != NULL) {
+        n += e->d_name[0] != '.';
+    }
+    assert(closedir(d) == 0);
+    return n - 1;   /* without opendir's own descriptor */
+}
+
+/* line_ns: mono_ns of the k-th line matching a and b. */
+static uint64_t line_ns(const char *path, const char *a, const char *b,
+                        int k)
+{
+    char line[1024];
+
+    assert(nth_line(path, a, b, k, line, sizeof line));
+    return field(line, " mono_ns=");
+}
+
+/* test_hb_healthy: steady heartbeats (and one message split across two
+ * writes) keep both children running well past several deadlines; a
+ * plain child next to them is never checked. */
+static void test_hb_healthy(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char b_ev[PATH_CAP];
+    char d_ev[PATH_CAP];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=light", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "ok,s100,loop",
+                         "--", "b:hb=hub", g_fake, (char *)ev(&c, "b", b_ev),
+                         "beat", "hub", "half,s60,rest,s60,loop",
+                         "--", "d", g_fake, (char *)ev(&c, "d", d_ev), "run",
+                         NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=heartbeat_first * name=a ", "state=OK",
+                      1, WAIT_MS));
+    assert(wait_lines(c.log, "event=heartbeat_first * name=b ", "state=OK",
+                      1, WAIT_MS));
+    sleep_ms(1600);   /* four 400 ms deadlines */
+    assert(count_lines(c.log, "event=child_hung", NULL) == 0);
+    assert(count_lines(c.log, "event=heartbeat_malformed", NULL) == 0);
+    assert(count_lines(c.log, "event=heartbeat_partial", NULL) == 0);
+    assert(count_lines(c.log, "event=supervisor_start",
+                       "hang_detection=heartbeat heartbeat_children=2") == 1);
+    assert(count_lines(c.log, "event=child_start * name=a ",
+                       "heartbeat=light first_heartbeat_due_ns=600000000 "
+                       "due_mono_ns=")
+           == 1);
+    assert(count_lines(c.log, "event=child_start * name=d ", "heartbeat=")
+           == 0);
+    assert(count_lines(c.log, "event=heartbeat ", "hangs=0") >= 1);
+    assert(count_lines(a_ev, "start ", NULL) == 1);
+    assert(count_lines(b_ev, "start ", NULL) == 1);
+    assert(count_lines(d_ev, "start ", NULL) == 1);
+    expect_clean_exit(&c, stop_sup(p));
+    ctx_close(&c);
+}
+
+/* test_hb_silent: one heartbeat, then silence. The child is hung once
+ * the 400 ms gap deadline passes (not before), is stopped with SIGTERM,
+ * ends as "hung" and is restarted. The supervisor's own descriptor count
+ * is the same in run 1 and run 3, each measured in the same steady state
+ * (just after the run's first heartbeat, with 400 ms of silence ahead).
+ * The periodic heartbeat is 5 s, so only the deadline wakes the loop. */
+static void test_hb_silent(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char line[1024];
+    uint64_t first_ns;
+    uint64_t due_ns;
+    uint64_t hung_ns;
+    int fds_one;
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=soil", g_fake, (char *)ev(&c, "a", a_ev),
+                         "beat", "soil", "ok", NULL};
+        make_opts(&c, words, &o);
+    }
+    t.heartbeat_ns = 5000 * MS;
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=heartbeat_first * name=a ", NULL, 1,
+                      WAIT_MS));
+    fds_one = proc_fds(p);
+    assert(fds_one > 0);
+    assert(wait_lines(c.log, "event=heartbeat_first * name=a ", NULL, 3,
+                      WAIT_MS));
+    assert(proc_fds(p) == fds_one);
+    assert(wait_lines(c.log, "event=child_exit * name=a ", "end=hung", 3,
+                      WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+
+    /* The gap deadline is 400 ms after the loop's clock reading in which
+     * the heartbeat was read, just before heartbeat_first is written. */
+    assert(nth_line(c.log, "event=heartbeat_first * name=a ", NULL, 1, line,
+                    sizeof line));
+    first_ns = field(line, " mono_ns=");
+    due_ns = field(line, " next_due_mono_ns=");
+    assert(due_ns <= first_ns + 400 * MS);
+    assert(due_ns + 50 * MS >= first_ns + 400 * MS);
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(hung_ns >= due_ns);
+    assert(hung_ns <= due_ns + 300 * MS);
+    assert(nth_line(c.log, "event=child_hung * name=a ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " first_heartbeat_seen=1 valid=1 malformed=0 "
+                        "partial=0 pipe_open=1 deadline_ns=400000000")
+           != NULL);
+    assert(count_lines(c.log, "event=child_term * name=a ", "reason=hung")
+           >= 3);
+    assert(count_lines(c.log, "event=child_exit * name=a ",
+                       "exit_status=0 * end=hung stop_requested=0") >= 3);
+    assert(count_lines(c.log, "event=child_kill", NULL) == 0);
+    assert(count_lines(a_ev, "term ", NULL) >= 3);
+    assert(count_lines(c.log, "event=restart_scheduled * name=a ", NULL)
+           >= 3);
+    ctx_close(&c);
+}
+
+/* test_hb_never: no heartbeat at all is hung at the 600 ms first-
+ * heartbeat deadline, measured from the start. The periodic heartbeat is
+ * 5 s, so only the deadline wakes the loop in time. */
+static void test_hb_never(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char line[1024];
+    uint64_t start_ns;
+    uint64_t due_ns;
+    uint64_t hung_ns;
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=hub", g_fake, (char *)ev(&c, "a", a_ev),
+                         "beat", "hub", "s1", NULL};
+        make_opts(&c, words, &o);
+    }
+    t.heartbeat_ns = 5000 * MS;
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_hung * name=a ", NULL, 1,
+                      WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    /* The deadline is 600 ms after a clock reading taken just before
+     * the child_start line is written, and the hang is found at or after
+     * it, within scheduling slack. */
+    assert(nth_line(c.log, "event=child_start * name=a ", NULL, 1, line,
+                    sizeof line));
+    start_ns = field(line, " mono_ns=");
+    due_ns = field(line, " due_mono_ns=");
+    assert(due_ns <= start_ns + 600 * MS);
+    assert(due_ns + 50 * MS >= start_ns + 600 * MS);
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(hung_ns >= due_ns);
+    assert(hung_ns <= due_ns + 300 * MS);
+    assert(nth_line(c.log, "event=child_hung * name=a ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " first_heartbeat_seen=0 valid=0 ") != NULL);
+    assert(strstr(line, " deadline_ns=600000000") != NULL);
+    assert(count_lines(c.log, "event=heartbeat_first", NULL) == 0);
+    ctx_close(&c);
+}
+
+/* test_hb_kill: a hung child that ignores SIGTERM gets SIGKILL after its
+ * group's stop timeout (300 ms here), and still ends as "hung". The
+ * timeout runs from the detection time the hung line logs
+ * (detected_mono_ns); the line's own mono_ns is read later, when it is
+ * written, which under Valgrind can be well after detection. */
+static void test_hb_kill(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    uint64_t hung_ns;
+    uint64_t detected_ns;
+    uint64_t kill_due_ns;
+    uint64_t kill_ns;
+    char line[1024];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:last:hb=hub", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "hub", "nosig,ok",
+                         NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_exit * name=a ",
+                      "signal=9 * end=hung", 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(nth_line(c.log, "event=child_hung * name=a ", NULL, 1, line,
+                    sizeof line));
+    detected_ns = field(line, " detected_mono_ns=");
+    kill_due_ns = field(line, " kill_due_mono_ns=");
+    assert(detected_ns <= hung_ns);
+    assert(kill_due_ns == detected_ns + 300 * MS);
+    kill_ns = line_ns(c.log, "event=child_kill * name=a ", "reason=hung", 1);
+    assert(kill_ns >= kill_due_ns);
+    assert(kill_ns <= kill_due_ns + 300 * MS);
+    assert(count_lines(a_ev, "term ", NULL) == 0);
+    ctx_close(&c);
+}
+
+/* flood_read: a heartbeat pipe that never runs dry: every read returns
+ * 256 bytes that fail the magic check, whatever the child writes. Runs in
+ * P; if this test has died (a failed assertion, for example if the read
+ * cap regressed and P's loop starved, so its parent-death SIGTERM is
+ * never acted on), P exits instead of spinning on. */
+static ssize_t flood_read(int fd, void *buf, size_t len)
+{
+    (void)fd;
+    if (getppid() != g_test_pid) {
+        _exit(99);
+    }
+    memset(buf, 'X', len);
+    return (ssize_t)len;
+}
+
+/*
+ * test_hb_read_flood: a heartbeat pipe that never runs dry (flood_read)
+ * must not starve the loop. Before the per-pass read cap, the supervisor
+ * read until EAGAIN, so a child (or a descendant) writing faster than it
+ * reads kept it from its deadline, stop and reap checks: on the desktop,
+ * a supervisor slowed by Valgrind ignored SIGTERM for over 60 s under a
+ * fake child's malformed flood. Here, deterministically:
+ * - the child is still found hung at its deadline;
+ * - exactly 10 heartbeat_malformed lines, then only counted: the
+ *   periodic heartbeat line and the child_exit line carry the counts;
+ * - draining the pipe after the child ended is capped and logged;
+ * - a stop request still ends the supervisor cleanly.
+ */
+static void test_hb_read_flood(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    supervisor_sys sys = supervisor_real_sys;
+    char a_ev[PATH_CAP];
+    char line[1024];
+    char nth_exit[1024];
+    uint64_t start_ns;
+    uint64_t due_ns;
+    uint64_t hung_ns;
+    int beats;
+    pid_t p;
+
+    sys.read = flood_read;
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=light:once", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "s60000", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &sys, c.log);
+    assert(wait_lines(c.log, "event=child_exit * name=a ", "end=hung", 1,
+                      WAIT_MS));
+    assert(nth_line(c.log, "event=child_start * name=a ", NULL, 1, line,
+                    sizeof line));
+    start_ns = field(line, " mono_ns=");
+    due_ns = field(line, " due_mono_ns=");
+    assert(due_ns <= start_ns + 600 * MS);
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(hung_ns >= due_ns);
+    assert(hung_ns <= due_ns + 300 * MS);
+    assert(count_lines(c.log, "event=heartbeat_malformed * name=a ", NULL)
+           == 10);
+    assert(count_lines(c.log, "event=heartbeat_drain_capped * name=a ",
+                       "reads=1024 ") == 1);
+    assert(nth_line(c.log, "event=child_exit * name=a ", NULL, 1, nth_exit,
+                    sizeof nth_exit));
+    assert(field(nth_exit, " hb_malformed=") > 10);
+    assert(field(nth_exit, " hb_valid=") == 0);
+    assert(field(nth_exit, " hb_partial=") == 0);
+    /* a periodic line written after the run ended carries the total */
+    beats = count_lines(c.log, "event=heartbeat ", "hb_malformed=");
+    assert(wait_lines(c.log, "event=heartbeat ", "hb_malformed=", beats + 1,
+                      WAIT_MS));
+    assert(nth_line(c.log, "event=heartbeat ", "hb_malformed=", beats + 1,
+                    line, sizeof line));
+    assert(field(line, " hb_malformed=") ==
+           field(nth_exit, " hb_malformed="));   /* the only run */
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_start * name=a ", NULL) == 1);
+    ctx_close(&c);
+}
+
+/* test_hb_malformed: messages that never pass the checks (another
+ * process's number, then a bad magic) are logged with their reason, at
+ * most 10 per run, never reset the deadline, so the child is hung. */
+static void test_hb_malformed(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char b_ev[PATH_CAP];
+    char line[1024];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:once:hb=light", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "wrong,s20,loop",
+                         "--", "b:hb=soil", g_fake, (char *)ev(&c, "b", b_ev),
+                         "beat", "soil", "magic,s100,loop", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_exit * name=a ", "end=hung", 1,
+                      WAIT_MS));
+    assert(wait_lines(c.log, "event=child_exit * name=b ", "end=hung", 1,
+                      WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    /* a runs once (":once"): exactly 10 lines, the 10th says so, and the
+     * rest are only counted (about 30 messages arrive before the
+     * deadline). */
+    assert(count_lines(c.log, "event=heartbeat_malformed * name=a ",
+                       "reason=wrong_process") == 10);
+    assert(nth_line(c.log, "event=heartbeat_malformed * name=a ", NULL, 10,
+                    line, sizeof line));
+    assert(strstr(line, " count=10 note=") != NULL);
+    assert(nth_line(c.log, "event=child_hung * name=a ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " first_heartbeat_seen=0 valid=0 ") != NULL);
+    assert(field(line, " malformed=") > 10);
+    assert(count_lines(c.log, "event=heartbeat_malformed * name=b ",
+                       "reason=bad_magic") >= 1);
+    assert(count_lines(c.log, "event=heartbeat_first", NULL) == 0);
+    ctx_close(&c);
+}
+
+/* test_hb_partial_exit: a valid heartbeat, 7 bytes of another, then exit
+ * 1. The partial message is discarded and logged, and the run ends as an
+ * ordinary failure, not a hang. */
+static void test_hb_partial_exit(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:once:hb=light", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "ok,part7,exit1", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_not_restarted * name=a ",
+                      "end=failed reason=once", 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=heartbeat_partial * name=a ",
+                       "bytes=7") == 1);
+    assert(count_lines(c.log, "event=heartbeat_first * name=a ", NULL) == 1);
+    assert(count_lines(c.log, "event=child_hung", NULL) == 0);
+    assert(count_lines(c.log, "event=heartbeat_pipe_closed", NULL) == 0);
+    ctx_close(&c);
+}
+
+/* test_hb_closed: a child that closes its heartbeat fd but keeps running
+ * is found hung at its deadline, with pipe_open=0. */
+static void test_hb_closed(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    uint64_t first_ns;
+    uint64_t hung_ns;
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:once:hb=hub", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "hub", "ok,close",
+                         NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_not_restarted * name=a ",
+                      "end=hung reason=once", 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_hung * name=a ",
+                       "first_heartbeat_seen=1 valid=1 * pipe_open=0 "
+                       "deadline_ns=400000000") == 1);
+    first_ns = line_ns(c.log, "event=heartbeat_first * name=a ", NULL, 1);
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(hung_ns >= first_ns + 300 * MS);
+    assert(count_lines(a_ev, "start ", NULL) == 1);
+    ctx_close(&c);
+}
+
+/* test_hb_degraded_state: DEGRADED heartbeats are logged when the state
+ * changes and never cause a restart. */
+static void test_hb_degraded_state(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=soil", g_fake, (char *)ev(&c, "a", a_ev),
+                         "beat", "soil", "ok,s100,deg,s100,deg,s100,loop",
+                         NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_state * name=a ",
+                      "state=DEGRADED previous=OK", 2, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_state * name=a ",
+                       "state=OK previous=DEGRADED") >= 1);
+    assert(count_lines(c.log, "event=child_hung", NULL) == 0);
+    assert(count_lines(a_ev, "start ", NULL) == 1);
+    ctx_close(&c);
+}
+
+/* test_hb_child_environment: a ":hb" child has exactly fds 0-3, fd 3 is
+ * the write end of a non-blocking pipe without close-on-exec, and its
+ * arguments end with "--heartbeat-fd 3". */
+static void test_hb_child_environment(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char a_log[PATH_CAP];
+    char text[4096];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    t.hb_first_ns = 5000 * MS;   /* "report" sends no heartbeat */
+    path_in(a_log, c.run_dir, "a.log");
+    {
+        char *words[] = {"--", "a:hb=light", g_fake, (char *)ev(&c, "a", a_ev),
+                         "report", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(a_log, "stderr line from", NULL, 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    read_file(a_log, text, sizeof text);
+    assert(strstr(text, "fds 0 1 2 3\n") != NULL);
+    assert(strstr(text, "\nfd3 wronly=1 nonblock=1 cloexec=0\n") != NULL);
+    assert(strstr(text, "\nlast_args=--heartbeat-fd 3\n") != NULL);
+    assert(count_lines(c.log, "event=child_hung", NULL) == 0);
+    ctx_close(&c);
+}
+
+/* test_degraded: three failed runs in a row log child_degraded once; a
+ * run of reset_after_ns logs child_recovered; three more failures log it
+ * again. The child is retried throughout. The periodic heartbeat is 2 s,
+ * so the recovery must be logged without relying on it: the 1.3 s run
+ * ends before any periodic wakeup could notice it. */
+static void test_degraded(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char counter[PATH_CAP];
+    char line[1024];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    path_in(counter, c.dir, "counter");
+    {
+        /* Starts 1-3 exit 1 at once; start 4 runs 1300 ms (> 1000 ms). */
+        char *words[] = {"--", "a", g_fake, (char *)ev(&c, "a", a_ev),
+                         "counter", counter, "1300", NULL};
+        make_opts(&c, words, &o);
+    }
+    t.heartbeat_ns = 2000 * MS;
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_degraded * name=a ", NULL, 2,
+                      WAIT_MS));
+    assert(wait_lines(c.log, "event=heartbeat ", "degraded=1", 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(nth_line(c.log, "event=child_degraded * name=a ", NULL, 1, line,
+                    sizeof line));
+    assert(strstr(line, " failures=3 last_end=failed ") != NULL);
+    assert(count_lines(c.log, "event=child_recovered * name=a ", NULL) == 1);
+    /* Logged by the wakeup at 1000 ms, while the 1300 ms run lasts; the
+     * end-of-run path is only a fallback for a missed wakeup. */
+    assert(count_lines(c.log, "event=child_recovered * name=a ",
+                       "logged at the end of the run") == 0);
+    assert(line_ns(c.log, "event=child_recovered", NULL, 1) >
+           line_ns(c.log, "event=child_degraded", NULL, 1));
+    assert(line_ns(c.log, "event=child_degraded", NULL, 2) >
+           line_ns(c.log, "event=child_recovered", NULL, 1));
+    assert(nth_line(c.log, "event=child_degraded * name=a ", NULL, 2, line,
+                    sizeof line));
+    assert(strstr(line, " failures=3 ") != NULL);
+    assert(count_lines(c.log, "event=child_gave_up", NULL) == 0);
+    assert(unlink(counter) == 0);
+    ctx_close(&c);
+}
+
+/* test_hb_stop_while_hung: a stop request while a hung child is being
+ * stopped ends it as "stopped", not "hung", and nothing restarts. */
+static void test_hb_stop_while_hung(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    t.stop_first_ns = 2000 * MS;   /* a long SIGTERM-to-SIGKILL window */
+    {
+        char *words[] = {"--", "a:hb=light", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "nosig,ok", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_hung * name=a ", NULL, 1,
+                      WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_exit * name=a ",
+                       "end=killed_after_timeout") == 1);
+    assert(count_lines(c.log, "event=child_exit * name=a ", "end=hung")
+           == 0);
+    assert(count_lines(c.log, "event=restart_scheduled", NULL) == 0);
+    ctx_close(&c);
+}
+
+/*
+ * test_hb_capture_sim: the real plant-capture main (test-capture-sim:
+ * src/capture_main.c with a fake I2C device whose every transfer fails;
+ * see tests/capture_sim_env.c) as a ":hb=soil" child of the supervisor.
+ * - It gets "--heartbeat-fd 3", sends a valid first heartbeat (startup,
+ *   STARTING, sent as OK), then DEGRADED once its reads fail, and is not
+ *   hung or restarted while it keeps sending them.
+ * - Stopped with SIGSTOP (alive but stuck), it is found hung, SIGKILLed
+ *   (a stopped process cannot act on SIGTERM), ends as "hung" and is
+ *   started again, and the new run sends heartbeats too.
+ * - Its own log is labelled SIMULATED throughout.
+ * The hub socket does not exist: readings are logged and dropped.
+ */
+static void test_hb_capture_sim(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char sock[PATH_CAP];
+    char soil_log[PATH_CAP];
+    char text[1 << 16];
+    pid_t p;
+    pid_t first;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    path_in(sock, c.dir, "no-hub.sock");
+    path_in(soil_log, c.run_dir, "soil.log");
+    {
+        char *words[] = {"--", "soil:hb=soil", g_capture_sim,
+                         "--sensor", "soil", "--bus", "1",
+                         "--hub-socket", sock, "--tick-ms", "100",
+                         "--every", "1", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=heartbeat_first * name=soil ",
+                      "state=OK", 1, WAIT_MS));
+    assert(wait_lines(c.log, "event=child_state * name=soil ",
+                      "state=DEGRADED previous=OK", 1, WAIT_MS));
+    sleep_ms(1200);   /* three 400 ms deadlines, still DEGRADED */
+    assert(count_lines(c.log, "event=child_hung", NULL) == 0);
+    assert(count_lines(c.log, "event=child_start * name=soil ", NULL) == 1);
+    assert(count_lines(c.log, "event=heartbeat_malformed", NULL) == 0);
+
+    first = child_pid(&c, "soil");
+    assert(kill(first, SIGSTOP) == 0);
+    assert(wait_lines(c.log, "event=child_exit * name=soil ",
+                      "signal=9 * end=hung", 1, WAIT_MS));
+    assert(count_lines(c.log, "event=child_kill * name=soil ", "reason=hung")
+           == 1);
+    assert(wait_lines(c.log, "event=heartbeat_first * name=soil ",
+                      "state=OK", 2, WAIT_MS));
+    assert(count_lines(c.log, "event=child_start * name=soil ", NULL) == 2);
+    expect_clean_exit(&c, stop_sup(p));
+
+    read_file(soil_log, text, sizeof text);
+    assert(strstr(text, "SIMULATED sensor=soil event=heartbeat ") != NULL);
+    assert(strstr(text, "LIVE") == NULL);
+    assert(strstr(text, "event=heartbeat_pipe_failed") == NULL);
+    assert(count_lines(c.log, "event=child_exit * name=soil ",
+                       "end=stopped") == 1);
+    ctx_close(&c);
+}
+
+/*
+ * run_capture_sim: run test-capture-sim (the real plant-capture main with
+ * a fake, failing I2C device; SIMULATED) for the soil sensor with
+ * --heartbeat-fd 9, where fd 9 in the child is hb_fd (or closed if
+ * hb_fd < 0). Its stdout goes to out_path. Returns the wait status.
+ */
+static int run_capture_sim(const ctx *c, int hb_fd, const char *out_path)
+{
+    char sock[PATH_CAP];
+    int status;
+    pid_t pid;
+
+    path_in(sock, c->dir, "no-hub.sock");
+    pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                       0600);
+        char *argv[] = {g_capture_sim, "--sensor", "soil", "--bus", "1",
+                        "--hub-socket", sock, "--tick-ms", "100",
+                        "--every", "1", "--heartbeat-fd", "9", NULL};
+
+        if (out < 0 || dup2(out, STDOUT_FILENO) < 0 ||
+            dup2(out, STDERR_FILENO) < 0) {
+            _exit(90);
+        }
+        if (hb_fd >= 0 ? dup2(hb_fd, 9) != 9
+                       : (close(9) != 0 && errno != EBADF)) {
+            _exit(91);
+        }
+        execv(g_capture_sim, argv);
+        _exit(92);
+    }
+    assert(wait_pid(pid, &status, WAIT_MS));
+    return status;
+}
+
+/*
+ * test_capture_hb_exit_codes: plant-capture's exit status for heartbeat
+ * descriptors (Michael's review of #33). An invalid --heartbeat-fd is a
+ * configuration error, exit 2, before any sink opens: a closed fd, and
+ * the read end of a pipe. A heartbeat pipe that fails while running (the
+ * read end closed: EPIPE) is a runtime error, exit 1, logged as
+ * heartbeat_pipe_failed with the heartbeat's mono_ns.
+ */
+static void test_capture_hb_exit_codes(void)
+{
+    ctx c;
+    char out[PATH_CAP];
+    char text[1 << 14];
+    const char *line;
+    int p[2];
+    int status;
+
+    ctx_open(&c);
+    path_in(out, c.dir, "capture.out");
+
+    status = run_capture_sim(&c, -1, out);              /* not open */
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 2);
+    read_file(out, text, sizeof text);
+    assert(strstr(text, "--heartbeat-fd 9 is not usable: Bad file "
+                        "descriptor") != NULL);
+    assert(strstr(text, "event=heartbeat ") == NULL);   /* never ran */
+
+    assert(pipe(p) == 0);
+    status = run_capture_sim(&c, p[0], out);            /* read-only */
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 2);
+    read_file(out, text, sizeof text);
+    assert(strstr(text, "--heartbeat-fd 9 is not usable: not open for "
+                        "writing") != NULL);
+    assert(strstr(text, "event=heartbeat ") == NULL);
+
+    assert(close(p[0]) == 0);                           /* reader gone */
+    status = run_capture_sim(&c, p[1], out);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+    assert(close(p[1]) == 0);
+    read_file(out, text, sizeof text);
+    line = strstr(text, "SIMULATED sensor=soil event=heartbeat_pipe_failed "
+                        "tick=");
+    assert(line != NULL);
+    line = strstr(line, " mono_ns=");
+    assert(line != NULL && line[9] >= '1' && line[9] <= '9');
+    assert(strstr(text, " errno=32 ") != NULL);         /* EPIPE */
+    assert(strstr(text, "LIVE") == NULL);
+    ctx_close(&c);
+}
+
+/* test_degraded_gave_up: a degraded child that then exits 2 (a
+ * configuration error) gives up and is no longer counted as degraded in
+ * the heartbeat line; it is counted as given up. */
+static void test_degraded_gave_up(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    char a_ev[PATH_CAP];
+    char counter[PATH_CAP];
+    pid_t p;
+
+    ctx_open(&c);
+    fast_timing(&t);
+    path_in(counter, c.dir, "counter");
+    {
+        char *words[] = {"--", "a", g_fake, (char *)ev(&c, "a", a_ev),
+                         "countexit", counter, "3", "2", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &supervisor_real_sys, c.log);
+    assert(wait_lines(c.log, "event=child_gave_up * name=a ", NULL, 1,
+                      WAIT_MS));
+    assert(wait_lines(c.log, "event=heartbeat ", "gave_up=1", 1, WAIT_MS));
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_degraded * name=a ",
+                       "failures=3") == 1);
+    assert(count_lines(c.log, "event=heartbeat ", "gave_up=1 * degraded=1")
+           == 0);
+    assert(count_lines(c.log, "event=heartbeat ", "gave_up=1 * degraded=0")
+           >= 1);
+    assert(unlink(counter) == 0);
+    ctx_close(&c);
 }
 
 /* main: run every process test; no child may be left behind. */
@@ -2047,7 +2924,9 @@ int main(int argc, char **argv)
     test_once();
     test_wakeups_on_time();
     test_fatal_error();
-    test_sighup();
+    test_sighup_stop();
+    test_sighup_inherited_ignore();
+    test_hub_listed_first();
     test_terminal_interrupt();
 #ifdef __linux__
     test_group_sigterm();
@@ -2056,6 +2935,21 @@ int main(int argc, char **argv)
     test_lock_busy();
     test_state_marker();
     test_log_failure();
+    test_hb_healthy();
+    test_hb_silent();
+    test_hb_never();
+    test_hb_kill();
+    test_hb_malformed();
+    test_hb_read_flood();
+    test_hb_partial_exit();
+    test_hb_closed();
+    test_hb_degraded_state();
+    test_hb_child_environment();
+    test_hb_stop_while_hung();
+    test_hb_capture_sim();
+    test_capture_hb_exit_codes();
+    test_degraded();
+    test_degraded_gave_up();
 #ifdef __linux__
     test_supervisor_killed();
     test_parent_death_race();

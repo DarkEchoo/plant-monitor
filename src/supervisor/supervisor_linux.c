@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "supervisor_linux_sys.h"
+#include "ipc/heartbeat.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +37,18 @@
 #define NS_PER_S UINT64_C(1000000000)
 #define EMERGENCY_POLL_NS UINT64_C(50000000)   /* 50 ms */
 #define CLOSE_LIMIT_CAP 65536L                  /* fds closed in a child */
+#define HB_READ_CAP 256                         /* bytes per heartbeat read */
+/* Heartbeat reads per loop pass for a running child (16 x 256 bytes =
+ * 256 messages; a healthy child sends one per tick). A child that writes
+ * faster than this cannot keep the loop from its stop, deadline and reap
+ * checks: the rest is read on the next pass. */
+#define HB_READS_PER_PASS 16u
+/* Reads when draining the pipe of a child that has ended: four times a
+ * default 64 KiB pipe (256 KiB). Past that (a descendant still writing to
+ * the inherited end, or a child that enlarged its pipe), the rest is
+ * discarded and heartbeat_drain_capped is logged once. */
+#define HB_READS_FINAL 1024u
+#define HB_MALFORMED_LOG_MAX 10u                /* logged per run; then counted */
 
 /* Child start stages reported through the close-on-exec pipe. */
 enum {
@@ -44,6 +57,7 @@ enum {
     STAGE_SIGPIPE,
     STAGE_DUP,
     STAGE_PROCESS_GROUP,
+    STAGE_HEARTBEAT_FD,
     STAGE_EXEC
 };
 
@@ -66,6 +80,18 @@ typedef struct {
     uint64_t restart_at_ns;
     int term_sent;
     int kill_sent;
+    /* Heartbeats (":hb" children only; see ipc/heartbeat.h). */
+    int hb_fd;                  /* read end of this run's pipe, or -1 */
+    heartbeat_reader hb;
+    uint64_t hb_deadline_ns;    /* hung if no valid heartbeat by then */
+    uint64_t hb_valid;          /* counts for this run */
+    uint64_t hb_malformed;
+    uint64_t hb_partial;
+    int hb_seen;                /* a valid heartbeat arrived this run */
+    unsigned hb_state;          /* the last valid state */
+    int hung;                   /* hang found; being stopped */
+    uint64_t hung_kill_at_ns;   /* SIGKILL if still running then */
+    int degraded;               /* child_degraded logged, not yet cleared */
 } slot;
 
 typedef struct {
@@ -86,6 +112,9 @@ typedef struct {
     uint64_t phase_deadline_ns;
     uint64_t next_heartbeat_ns;
     unsigned long restarts;
+    unsigned long hangs;        /* child_hung events */
+    uint64_t hb_malformed_total; /* every malformed message, all runs */
+    int hb_children;            /* children started with ":hb" */
     unsigned long log_failures;
     sigset_t orig_mask;
     sigset_t wait_mask;
@@ -128,7 +157,7 @@ static int real_set_parent_death_signal(int signal_number)
 }
 
 const supervisor_sys supervisor_real_sys = {
-    real_set_parent_death_signal, getppid, NULL, NULL, pselect
+    real_set_parent_death_signal, getppid, NULL, NULL, pselect, read
 };
 
 /* supervisor_child_guard: see supervisor_linux_sys.h. */
@@ -457,9 +486,11 @@ static int move_fd(int from, int to)
 }
 
 /* child_exec: the child's steps from fork to execv; never returns. */
-static void child_exec(const sup *s, const slot *c, int report_fd)
+static void child_exec(const sup *s, const slot *c, int report_fd,
+                       int hb_fd)
 {
     struct sigaction dfl;
+    int first_closed = STDERR_FILENO + 1;
     int fd;
     int guard = supervisor_child_guard(s->pid, s->sys);
 
@@ -501,18 +532,36 @@ static void child_exec(const sup *s, const slot *c, int report_fd)
         move_fd(c->log_fd, STDERR_FILENO) != 0) {
         child_report(report_fd, STAGE_DUP, errno);
     }
+    /* A ":hb" child gets the heartbeat pipe's write end as fd 3, without
+     * close-on-exec (dup2 clears it; hb_fd is always above 3). If the
+     * report pipe happens to be fd 3, it moves up first. */
+    if (hb_fd >= 0) {
+        if (report_fd == SUPERVISOR_HEARTBEAT_FD) {
+            int moved = fcntl(report_fd, F_DUPFD_CLOEXEC,
+                              SUPERVISOR_HEARTBEAT_FD + 1);
+
+            if (moved < 0) {
+                child_report(report_fd, STAGE_HEARTBEAT_FD, errno);
+            }
+            report_fd = moved;
+        }
+        if (move_fd(hb_fd, SUPERVISOR_HEARTBEAT_FD) != 0) {
+            child_report(report_fd, STAGE_HEARTBEAT_FD, errno);
+        }
+        first_closed = SUPERVISOR_HEARTBEAT_FD + 1;
+    }
     /* Descriptors the supervisor inherited without close-on-exec must
      * not reach the program either. On Linux 5.11+ one close_range call
-     * marks every fd from 3 up close-on-exec (the report pipe already is,
-     * and must stay open until execv). Otherwise close them one by one
-     * below the open-file limit (at most CLOSE_LIMIT_CAP); EBADF is
-     * expected. */
+     * marks every fd from 3 (4 for a ":hb" child) up close-on-exec (the
+     * report pipe already is, and must stay open until execv). Otherwise
+     * close them one by one below the open-file limit (at most
+     * CLOSE_LIMIT_CAP); EBADF is expected. */
 #if defined(__linux__) && defined(SYS_close_range)
-    if (syscall(SYS_close_range, (unsigned)STDERR_FILENO + 1, ~0U,
+    if (syscall(SYS_close_range, (unsigned)first_closed, ~0U,
                 CLOSE_RANGE_CLOEXEC) != 0)
 #endif
     {
-        for (fd = STDERR_FILENO + 1; fd < s->close_limit; fd++) {
+        for (fd = first_closed; fd < s->close_limit; fd++) {
             if (fd != report_fd) {
                 (void)close(fd);
             }
@@ -531,6 +580,7 @@ static const char *stage_name(int stage)
     case STAGE_SIGPIPE: return "signal_dispositions";
     case STAGE_DUP: return "dup";
     case STAGE_PROCESS_GROUP: return "process_group";
+    case STAGE_HEARTBEAT_FD: return "heartbeat_fd";
     case STAGE_EXEC: return "exec";
     default: return "unknown";
     }
@@ -580,6 +630,21 @@ static void after_end(sup *s, slot *c, supervisor_end end,
     logf_event(s, "restart_scheduled", " name=%s failures=%u delay_ns=%"
                PRIu64 " reset=%d", c->spec->name, c->failures, delay,
                before > 0 && c->failures == 1 ? 1 : 0);
+    if (c->failures == 1 && c->degraded) {
+        /* The run lasted reset_after_ns, but ended before the loop's
+         * check_recovered saw it running that long. */
+        c->degraded = 0;
+        logf_event(s, "child_recovered", " name=%s pid=%ld runtime_ns=%"
+                   PRIu64 " note=\"logged at the end of the run\"",
+                   c->spec->name, (long)c->pid, runtime_ns);
+    }
+    if (c->failures >= SUPERVISOR_DEGRADED_FAILURES && !c->degraded) {
+        c->degraded = 1;
+        logf_event(s, "child_degraded", " name=%s failures=%u last_end=%s "
+                   "note=\"failing repeatedly; still retried with backoff; "
+                   "see this child's own log for the cause\"",
+                   c->spec->name, c->failures, supervisor_end_name(end));
+    }
 }
 
 /* start_failed: log a start that never reached the program. */
@@ -607,10 +672,276 @@ static int set_cloexec(int fd)
     return flags < 0 ? -1 : fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
 }
 
+/* close_heartbeat_pair: close whichever ends of a new pipe are open. */
+static void close_heartbeat_pair(sup *s, int hb[2])
+{
+    if (hb[0] >= 0) {
+        close_logged(s, hb[0], "heartbeat_pipe");
+    }
+    if (hb[1] >= 0) {
+        close_logged(s, hb[1], "heartbeat_pipe");
+    }
+    hb[0] = -1;
+    hb[1] = -1;
+}
+
+/* One heartbeat callback's context: the child and the receive time. */
+typedef struct {
+    sup *s;
+    slot *c;
+    uint64_t now;
+} hb_ctx;
+
+/* on_heartbeat: one whole message from c's pipe (heartbeat_reader). Only
+ * a valid one moves the deadline; the receive time is the supervisor's
+ * own clock, never the message's mono_ns. */
+static void on_heartbeat(void *ctx, heartbeat_check check,
+                         const heartbeat_message *msg)
+{
+    hb_ctx *h = ctx;
+    slot *c = h->c;
+
+    if (check != HEARTBEAT_VALID) {
+        c->hb_malformed++;
+        h->s->hb_malformed_total++;
+        if (c->hb_malformed <= HB_MALFORMED_LOG_MAX) {
+            logf_event(h->s, "heartbeat_malformed", " name=%s pid=%ld "
+                       "reason=%s count=%" PRIu64 "%s", c->spec->name,
+                       (long)c->pid, heartbeat_check_name(check),
+                       c->hb_malformed,
+                       c->hb_malformed == HB_MALFORMED_LOG_MAX
+                           ? " note=\"later ones this run are counted, "
+                             "not logged\"" : "");
+        }
+        return;
+    }
+    c->hb_valid++;
+    c->hb_deadline_ns = add_sat(h->now, h->s->t->hb_timeout_ns);
+    if (!c->hb_seen) {
+        c->hb_seen = 1;
+        c->hb_state = msg->state;
+        logf_event(h->s, "heartbeat_first", " name=%s pid=%ld state=%s "
+                   "after_ns=%" PRIu64 " next_due_mono_ns=%" PRIu64,
+                   c->spec->name, (long)c->pid,
+                   heartbeat_state_name(msg->state),
+                   h->now >= c->started_ns ? h->now - c->started_ns : 0,
+                   c->hb_deadline_ns);
+    } else if (msg->state != c->hb_state) {
+        logf_event(h->s, "child_state", " name=%s pid=%ld state=%s "
+                   "previous=%s", c->spec->name, (long)c->pid,
+                   heartbeat_state_name(msg->state),
+                   heartbeat_state_name(c->hb_state));
+        c->hb_state = msg->state;
+    }
+}
+
+/*
+ * read_heartbeat: read c's pipe until it is empty, or for at most
+ * HB_READS_PER_PASS reads (HB_READS_FINAL when final); the rest is read on
+ * the next pass. At end-of-file (the
+ * child closed it or exited) or a read error, a partial message is
+ * discarded and logged, and the pipe is closed; a child still running is
+ * then found hung at its deadline. final: the child has been reaped.
+ */
+static void read_heartbeat(sup *s, slot *c, uint64_t now, int final)
+{
+    uint8_t buf[HB_READ_CAP];
+    hb_ctx h;
+    int closing = 0;
+    size_t partial;
+    unsigned reads = 0;
+    unsigned max_reads = final ? HB_READS_FINAL : HB_READS_PER_PASS;
+
+    if (c->hb_fd < 0) {
+        return;
+    }
+    h.s = s;
+    h.c = c;
+    h.now = now;
+    for (;;) {
+        ssize_t n;
+
+        if (reads == max_reads) {
+            if (final) {
+                logf_event(s, "heartbeat_drain_capped", " name=%s pid=%ld "
+                           "reads=%u note=\"data still left after the "
+                           "child ended; the rest is discarded\"",
+                           c->spec->name, (long)c->pid, reads);
+            }
+            break;        /* running: the rest is read on the next pass */
+        }
+        reads++;
+        n = s->sys->read(c->hb_fd, buf, sizeof buf);
+
+        if (n > 0) {
+            heartbeat_reader_feed(&c->hb, buf, (size_t)n, on_heartbeat, &h);
+            continue;
+        }
+        if (n == 0) {
+            closing = 1;
+            break;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            logf_event(s, "heartbeat_read_failed", " name=%s pid=%ld "
+                       "errno=%d", c->spec->name, (long)c->pid, errno);
+            closing = 1;
+        }
+        break;
+    }
+    if (!closing && !final) {
+        return;
+    }
+    partial = heartbeat_reader_discard(&c->hb);
+    if (partial > 0) {
+        c->hb_partial++;
+        logf_event(s, "heartbeat_partial", " name=%s pid=%ld bytes=%zu "
+                   "note=\"an unfinished message was discarded\"",
+                   c->spec->name, (long)c->pid, partial);
+    }
+    /* Not logged here: at an ordinary exit the end-of-file is usually
+     * read before waitpid reports the exit. A child that closed the pipe
+     * and kept running shows pipe_open=0 in child_hung. */
+    close_logged(s, c->hb_fd, "heartbeat_pipe");
+    c->hb_fd = -1;
+}
+
+/* check_hangs: a running ":hb" child past its deadline is hung: SIGTERM,
+ * then SIGKILL after its group's stop timeout. Not called while the
+ * supervisor itself is stopping. */
+static void check_hangs(sup *s, uint64_t now)
+{
+    int i;
+
+    for (i = 0; i < s->opt->child_count; i++) {
+        slot *c = &s->slots[i];
+
+        if (c->state != SLOT_RUNNING || c->spec->heartbeat_process == 0 ||
+            c->term_sent) {
+            continue;
+        }
+        if (!c->hung && now >= c->hb_deadline_ns) {
+            c->hung = 1;
+            s->hangs++;
+            c->hung_kill_at_ns = add_sat(now, c->spec->stop_last
+                                                  ? s->t->stop_last_ns
+                                                  : s->t->stop_first_ns);
+            logf_event(s, "child_hung", " name=%s pid=%ld "
+                       "first_heartbeat_seen=%d valid=%" PRIu64
+                       " malformed=%" PRIu64 " partial=%" PRIu64
+                       " pipe_open=%d deadline_ns=%" PRIu64
+                       " detected_mono_ns=%" PRIu64
+                       " kill_due_mono_ns=%" PRIu64, c->spec->name,
+                       (long)c->pid, c->hb_seen, c->hb_valid,
+                       c->hb_malformed, c->hb_partial, c->hb_fd >= 0,
+                       c->hb_seen ? s->t->hb_timeout_ns
+                                  : s->t->hb_first_ns,
+                       now, c->hung_kill_at_ns);
+            if (kill(c->pid, SIGTERM) != 0 && errno != ESRCH) {
+                logf_event(s, "signal_failed", " name=%s pid=%ld signal=%d "
+                           "errno=%d", c->spec->name, (long)c->pid, SIGTERM,
+                           errno);
+            }
+            logf_event(s, "child_term", " name=%s pid=%ld reason=hung",
+                       c->spec->name, (long)c->pid);
+        } else if (c->hung && !c->kill_sent && now >= c->hung_kill_at_ns) {
+            if (kill(c->pid, SIGKILL) != 0 && errno != ESRCH) {
+                logf_event(s, "signal_failed", " name=%s pid=%ld signal=%d "
+                           "errno=%d", c->spec->name, (long)c->pid, SIGKILL,
+                           errno);
+            }
+            c->kill_sent = 1;
+            logf_event(s, "child_kill", " name=%s pid=%ld reason=hung",
+                       c->spec->name, (long)c->pid);
+        }
+    }
+}
+
+/* check_recovered: a degraded child that has now run for reset_after_ns
+ * is logged as recovered. */
+static void check_recovered(sup *s, uint64_t now)
+{
+    int i;
+
+    for (i = 0; i < s->opt->child_count; i++) {
+        slot *c = &s->slots[i];
+
+        if (c->state == SLOT_RUNNING && c->degraded && !c->hung &&
+            now >= c->started_ns &&
+            now - c->started_ns >= s->t->reset_after_ns) {
+            c->degraded = 0;
+            logf_event(s, "child_recovered", " name=%s pid=%ld "
+                       "runtime_ns=%" PRIu64, c->spec->name, (long)c->pid,
+                       now - c->started_ns);
+        }
+    }
+}
+
+/*
+ * hb_fd_up: fd moved to a close-on-exec, non-blocking descriptor above
+ * SUPERVISOR_HEARTBEAT_FD (the old one is closed). Returns the new fd,
+ * or -1 with errno set (fd is then closed too).
+ */
+static int hb_fd_up(int fd)
+{
+    int up = fcntl(fd, F_DUPFD_CLOEXEC, SUPERVISOR_HEARTBEAT_FD + 1);
+    int err = errno;
+    int flags;
+
+    (void)close(fd);
+    if (up < 0) {
+        errno = err;
+        return -1;
+    }
+    flags = fcntl(up, F_GETFL);
+    if (flags < 0 || fcntl(up, F_SETFL, flags | O_NONBLOCK) != 0) {
+        err = errno;
+        (void)close(up);
+        errno = err;
+        return -1;
+    }
+    if (up >= FD_SETSIZE) {
+        (void)close(up);
+        errno = EMFILE;          /* pselect cannot wait on it */
+        return -1;
+    }
+    return up;
+}
+
+/* hb_pipe: a heartbeat pipe whose ends are both above fd 3, close-on-exec
+ * and non-blocking. 0, or -1 with errno set and nothing left open. */
+static int hb_pipe(int hb[2])
+{
+    int raw[2];
+    int err;
+
+    if (pipe(raw) != 0) {
+        return -1;
+    }
+    hb[0] = hb_fd_up(raw[0]);
+    if (hb[0] < 0) {
+        err = errno;
+        (void)close(raw[1]);
+        errno = err;
+        return -1;
+    }
+    hb[1] = hb_fd_up(raw[1]);
+    if (hb[1] < 0) {
+        err = errno;
+        (void)close(hb[0]);
+        errno = err;
+        return -1;
+    }
+    return 0;
+}
+
 /* spawn: start one child; on failure schedule a retry or give up. */
 static void spawn(sup *s, slot *c, uint64_t now)
 {
     int p[2];
+    int hb[2] = {-1, -1};
     int rep[2];
     size_t got = 0;
     pid_t pid;
@@ -621,14 +952,21 @@ static void spawn(sup *s, slot *c, uint64_t now)
     if (c->attempts > 1) {
         s->restarts++;
     }
+    if (c->spec->heartbeat_process != 0 && hb_pipe(hb) != 0) {
+        start_failed(s, c, "heartbeat_pipe", errno, now);
+        return;
+    }
     if (pipe(p) != 0) {
-        start_failed(s, c, "pipe", errno, now);
+        err = errno;
+        close_heartbeat_pair(s, hb);
+        start_failed(s, c, "pipe", err, now);
         return;
     }
     if (set_cloexec(p[0]) != 0 || set_cloexec(p[1]) != 0) {
         err = errno;
         close_logged(s, p[0], "report_pipe");
         close_logged(s, p[1], "report_pipe");
+        close_heartbeat_pair(s, hb);
         start_failed(s, c, "pipe_cloexec", err, now);
         return;
     }
@@ -637,12 +975,19 @@ static void spawn(sup *s, slot *c, uint64_t now)
         err = errno;
         close_logged(s, p[0], "report_pipe");
         close_logged(s, p[1], "report_pipe");
+        close_heartbeat_pair(s, hb);
         start_failed(s, c, "fork", err, now);
         return;
     }
     if (pid == 0) {
         (void)close(p[0]);
-        child_exec(s, c, p[1]);
+        child_exec(s, c, p[1], hb[1]);
+    }
+    /* Only the child writes heartbeats: without this close, end-of-file
+     * would never arrive. */
+    if (hb[1] >= 0) {
+        close_logged(s, hb[1], "heartbeat_pipe");
+        hb[1] = -1;
     }
     /* Both sides call setpgid, so the group exists whichever runs first.
      * EACCES (the child already ran execv) and ESRCH (it already exited)
@@ -680,6 +1025,9 @@ static void spawn(sup *s, slot *c, uint64_t now)
                 break;
             }
         }
+        if (hb[0] >= 0) {
+            close_logged(s, hb[0], "heartbeat_pipe");
+        }
         start_failed(s, c, stage_name(rep[0]), rep[1], now);
         return;
     }
@@ -694,8 +1042,35 @@ static void spawn(sup *s, slot *c, uint64_t now)
     c->started_ns = now;
     c->term_sent = 0;
     c->kill_sent = 0;
-    logf_event(s, "child_start", " name=%s pid=%ld attempt=%u",
-               c->spec->name, (long)pid, c->attempts);
+    c->hb_fd = hb[0];
+    c->hb_valid = 0;
+    c->hb_malformed = 0;
+    c->hb_partial = 0;
+    c->hb_seen = 0;
+    c->hb_state = HEARTBEAT_STATE_OK;
+    c->hung = 0;
+    c->hung_kill_at_ns = 0;
+    if (hb[0] >= 0) {
+        uint64_t started = now;
+
+        /* The first-heartbeat budget starts once execv has succeeded, so
+         * fork and exec time is not taken from the child. If the clock
+         * read fails, the earlier reading is used (a shorter budget). */
+        if (mono_now(&started) != 0 || started < now) {
+            started = now;
+        }
+        heartbeat_reader_init(&c->hb, c->spec->heartbeat_process);
+        c->hb_deadline_ns = add_sat(started, s->t->hb_first_ns);
+        logf_event(s, "child_start", " name=%s pid=%ld attempt=%u "
+                   "heartbeat=%s first_heartbeat_due_ns=%" PRIu64
+                   " due_mono_ns=%" PRIu64, c->spec->name, (long)pid,
+                   c->attempts,
+                   heartbeat_process_name(c->spec->heartbeat_process),
+                   s->t->hb_first_ns, c->hb_deadline_ns);
+    } else {
+        logf_event(s, "child_start", " name=%s pid=%ld attempt=%u",
+                   c->spec->name, (long)pid, c->attempts);
+    }
 }
 
 /* find_pid: the running slot with this pid, or NULL. */
@@ -716,22 +1091,31 @@ static void log_exit(sup *s, const slot *c, int status, uint64_t runtime_ns,
                      supervisor_end end)
 {
     int core = 0;
+    char hb[128] = "";
 
 #ifdef WCOREDUMP
     core = WIFSIGNALED(status) && WCOREDUMP(status) ? 1 : 0;
 #endif
+    if (c->spec->heartbeat_process != 0) {
+        /* this run's heartbeat summary (malformed ones past the logged
+         * ten are only counted) */
+        (void)snprintf(hb, sizeof hb, " hb_valid=%" PRIu64
+                       " hb_malformed=%" PRIu64 " hb_partial=%" PRIu64,
+                       c->hb_valid, c->hb_malformed, c->hb_partial);
+    }
     if (WIFSIGNALED(status)) {
         logf_event(s, "child_exit", " name=%s pid=%ld signal=%d core=%d "
-                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d",
+                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d%s",
                    c->spec->name, (long)c->pid, WTERMSIG(status), core,
                    runtime_ns, supervisor_end_name(end),
-                   c->term_sent || s->stopping);
+                   c->term_sent || s->stopping, hb);
     } else {
         logf_event(s, "child_exit", " name=%s pid=%ld exit_status=%d "
-                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d",
+                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d%s",
                    c->spec->name, (long)c->pid,
                    WIFEXITED(status) ? WEXITSTATUS(status) : -1, runtime_ns,
-                   supervisor_end_name(end), c->term_sent || s->stopping);
+                   supervisor_end_name(end), c->term_sent || s->stopping,
+                   hb);
     }
 }
 
@@ -764,8 +1148,12 @@ static int reap(sup *s, uint64_t now)
             continue;
         }
         runtime = now >= c->started_ns ? now - c->started_ns : 0;
+        read_heartbeat(s, c, now, 1);
         end = supervisor_classify(status, c->term_sent || s->stopping,
                                   c->kill_sent);
+        if (c->hung && !c->term_sent && !s->stopping) {
+            end = SUPERVISOR_END_HUNG;   /* stopped because it was hung */
+        }
         log_exit(s, c, status, runtime, end);
         c->pid = 0;
         after_end(s, c, end, runtime, now);
@@ -870,9 +1258,23 @@ static uint64_t next_wake(const sup *s)
 
     if (!s->stopping) {
         for (i = 0; i < s->opt->child_count; i++) {
-            if (s->slots[i].state == SLOT_WAITING &&
-                s->slots[i].restart_at_ns < wake) {
-                wake = s->slots[i].restart_at_ns;
+            const slot *c = &s->slots[i];
+
+            if (c->state == SLOT_WAITING && c->restart_at_ns < wake) {
+                wake = c->restart_at_ns;
+            }
+            if (c->state == SLOT_RUNNING && c->degraded && !c->hung &&
+                add_sat(c->started_ns, s->t->reset_after_ns) < wake) {
+                wake = add_sat(c->started_ns, s->t->reset_after_ns);
+            }
+            if (c->state == SLOT_RUNNING && c->spec->heartbeat_process != 0 &&
+                !c->term_sent) {
+                if (!c->hung && c->hb_deadline_ns < wake) {
+                    wake = c->hb_deadline_ns;
+                } else if (c->hung && !c->kill_sent &&
+                           c->hung_kill_at_ns < wake) {
+                    wake = c->hung_kill_at_ns;
+                }
             }
         }
     } else if ((s->phase == 1 || s->phase == 2) &&
@@ -886,13 +1288,23 @@ static uint64_t next_wake(const sup *s)
 /* heartbeat: the supervisor's own heartbeat line, when due. */
 static void heartbeat(sup *s, uint64_t now)
 {
+    int i;
+    int degraded = 0;
+
     if (now < s->next_heartbeat_ns) {
         return;
     }
+    for (i = 0; i < s->opt->child_count; i++) {
+        degraded += s->slots[i].degraded &&
+                    s->slots[i].state != SLOT_GAVE_UP;
+    }
     logf_event(s, "heartbeat", " running=%d waiting=%d gave_up=%d "
-               "restarts=%lu hang_detection=none", count_slots(s,
-               SLOT_RUNNING), count_slots(s, SLOT_WAITING),
-               count_slots(s, SLOT_GAVE_UP), s->restarts);
+               "restarts=%lu degraded=%d hangs=%lu hang_detection=%s "
+               "hb_malformed=%" PRIu64,
+               count_slots(s, SLOT_RUNNING), count_slots(s, SLOT_WAITING),
+               count_slots(s, SLOT_GAVE_UP), s->restarts, degraded,
+               s->hangs, s->hb_children > 0 ? "heartbeat" : "none",
+               s->hb_malformed_total);
     s->next_heartbeat_ns = add_sat(now, s->t->heartbeat_ns);
 }
 
@@ -1134,6 +1546,8 @@ static int run_loop(sup *s)
         uint64_t now;
         uint64_t wake;
         struct timespec ts;
+        fd_set readable;
+        int nfds;
         int err = mono_now(&now);
         int i;
 
@@ -1150,12 +1564,19 @@ static int run_loop(sup *s)
         if (reap(s, now) != 0) {
             return -1;
         }
+        for (i = 0; i < s->opt->child_count; i++) {
+            if (s->slots[i].state == SLOT_RUNNING) {
+                read_heartbeat(s, &s->slots[i], now, 0);
+            }
+        }
         if (s->stopping) {
             advance_stop(s, now);
             if (s->phase == 3) {
                 return 0;
             }
         } else {
+            check_hangs(s, now);
+            check_recovered(s, now);
             for (i = 0; i < s->opt->child_count; i++) {
                 if (s->slots[i].state == SLOT_WAITING &&
                     now >= s->slots[i].restart_at_ns) {
@@ -1172,7 +1593,18 @@ static int run_loop(sup *s)
         wake -= now;
         ts.tv_sec = (time_t)(wake / NS_PER_S);
         ts.tv_nsec = (long)(wake % NS_PER_S);
-        if (s->sys->pselect(0, NULL, NULL, NULL, &ts, &s->wait_mask) < 0 &&
+        FD_ZERO(&readable);
+        nfds = 0;
+        for (i = 0; i < s->opt->child_count; i++) {
+            int fd = s->slots[i].hb_fd;
+
+            if (fd >= 0) {
+                FD_SET(fd, &readable);
+                nfds = fd + 1 > nfds ? fd + 1 : nfds;
+            }
+        }
+        if (s->sys->pselect(nfds, nfds > 0 ? &readable : NULL, NULL, NULL,
+                            &ts, &s->wait_mask) < 0 &&
             errno != EINTR) {
             log_errno(s, "pselect_failed", "pselect", errno);
             return -1;
@@ -1211,7 +1643,9 @@ int supervisor_run_sys(const supervisor_options *opt,
     for (i = 0; i < opt->child_count; i++) {
         s.slots[i].spec = &opt->children[i];
         s.slots[i].log_fd = -1;
+        s.slots[i].hb_fd = -1;
         s.slots[i].state = SLOT_WAITING;
+        s.hb_children += opt->children[i].heartbeat_process != 0;
     }
     g_stop_signal = 0;
 
@@ -1223,9 +1657,12 @@ int supervisor_run_sys(const supervisor_options *opt,
     boot_err = read_boot_id(&s);
     if (boot_err == 0) {
         logf_event(&s, "supervisor_start", " pid=%ld boot_id=%s children=%d "
-                   "run_dir=%s detects=exit_and_signal hang_detection=none "
-                   "parent_death_signal=%s", (long)s.pid, s.boot_id,
-                   opt->child_count, opt->run_dir,
+                   "run_dir=%s detects=%s hang_detection=%s "
+                   "heartbeat_children=%d parent_death_signal=%s",
+                   (long)s.pid, s.boot_id, opt->child_count, opt->run_dir,
+                   s.hb_children > 0 ? "exit_signal_and_heartbeat"
+                                     : "exit_and_signal",
+                   s.hb_children > 0 ? "heartbeat" : "none", s.hb_children,
 #ifdef __linux__
                    "SIGTERM"
 #else
@@ -1234,10 +1671,13 @@ int supervisor_run_sys(const supervisor_options *opt,
                    );
     } else {
         logf_event(&s, "supervisor_start", " pid=%ld boot_id=none "
-                   "boot_id_errno=%d children=%d run_dir=%s "
-                   "detects=exit_and_signal hang_detection=none "
+                   "boot_id_errno=%d children=%d run_dir=%s detects=%s "
+                   "hang_detection=%s heartbeat_children=%d "
                    "parent_death_signal=%s", (long)s.pid, boot_err,
                    opt->child_count, opt->run_dir,
+                   s.hb_children > 0 ? "exit_signal_and_heartbeat"
+                                     : "exit_and_signal",
+                   s.hb_children > 0 ? "heartbeat" : "none", s.hb_children,
 #ifdef __linux__
                    "SIGTERM"
 #else
@@ -1280,6 +1720,9 @@ int supervisor_run_sys(const supervisor_options *opt,
 cleanup:
     for (i = 0; i < opt->child_count; i++) {
         close_logged(&s, s.slots[i].log_fd, "child_log");
+        if (s.slots[i].hb_fd >= 0) {
+            close_logged(&s, s.slots[i].hb_fd, "heartbeat_pipe");
+        }
     }
     close_logged(&s, s.null_fd, "dev_null");
     close_logged(&s, s.lock_fd, "lock");   /* releases the flock */

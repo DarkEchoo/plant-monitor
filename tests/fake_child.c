@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "ipc/heartbeat.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -32,6 +34,27 @@
  *   counter FILE      count starts in FILE; start 4 runs SLEEP_MS
  *                     (argument 3) then exits 1, every other start
  *                     exits 1 at once
+ *   countexit FILE N CODE  count starts in FILE; starts 1 to N exit 1,
+ *                     later ones exit CODE
+ *   beat ROLE STEPS   heartbeats (contract v1) on the fd after
+ *                     "--heartbeat-fd" (the supervisor appends it for a
+ *                     ":hb" child). ROLE is light, soil or hub. STEPS
+ *                     run in order, comma-separated; then the child stays
+ *                     alive and silent until SIGTERM:
+ *                       ok / deg   one valid OK / DEGRADED message
+ *                       wrong      a message from another process
+ *                       magic      a message with a bad magic
+ *                       half       the first 8 bytes of a valid message
+ *                       rest       the last 8 bytes of a valid message
+ *                       part7      7 bytes of a valid message
+ *                       close      close the heartbeat fd
+ *                       nosig      ignore SIGTERM from here on
+ *                       exit1      exit with status 1
+ *                       sN         sleep N ms
+ *                       loop       start the steps again
+ *                     A write failure other than EAGAIN exits 87.
+ * In "report" mode it also prints the flags of fd 3 if it is open and
+ * the last two arguments.
  */
 
 static const char *g_events;
@@ -93,7 +116,7 @@ static void handle_term(void)
 }
 
 /* report: open descriptors, blocked signals, SIGPIPE and stdin. */
-static void report(void)
+static void report(int argc, char **argv)
 {
     sigset_t blocked;
     struct sigaction pipe_sa;
@@ -117,9 +140,121 @@ static void report(void)
     printf("sigpipe=%s\n",
            pipe_sa.sa_handler == SIG_IGN ? "ignored" : "default");
     printf("stdin=%s\n", read(STDIN_FILENO, &c, 1) == 0 ? "eof" : "other");
+    {
+        int fl = fcntl(3, F_GETFL);
+        int fdfl = fcntl(3, F_GETFD);
+
+        if (fl != -1) {
+            printf("fd3 wronly=%d nonblock=%d cloexec=%d\n",
+                   (fl & O_ACCMODE) == O_WRONLY, (fl & O_NONBLOCK) != 0,
+                   fdfl != -1 && (fdfl & FD_CLOEXEC) != 0);
+        }
+    }
     fprintf(stderr, "stderr line from %ld\n", (long)getpid());
+    printf("last_args=%s %s\n", argv[argc - 2], argv[argc - 1]);
     if (fflush(stdout) != 0) {
         _exit(94);
+    }
+}
+
+/* sleep_for: sleep ms milliseconds, resuming after signals. */
+static void sleep_for(long ms)
+{
+    struct timespec ts;
+
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
+/* hb_fd_arg: the number after a trailing "--heartbeat-fd", or -1. */
+static int hb_fd_arg(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[argc - 2], "--heartbeat-fd") == 0) {
+        return atoi(argv[argc - 1]);
+    }
+    return -1;
+}
+
+/* send_bytes: write n bytes of one message; EAGAIN skips it, any other
+ * failure (or a short write) exits 87. */
+static void send_bytes(int fd, const uint8_t *b, size_t n)
+{
+    ssize_t w;
+
+    do {
+        w = write(fd, b, n);
+    } while (w < 0 && errno == EINTR);
+    if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        return;
+    }
+    if (w != (ssize_t)n) {
+        _exit(87);
+    }
+}
+
+/* beat: run the heartbeat STEPS (see the comment at the top). */
+static void beat(int fd, unsigned role, const char *steps)
+{
+    const char *at = steps;
+    uint8_t m[HEARTBEAT_MESSAGE_BYTES];
+
+    while (*at != '\0') {
+        const char *end = strchr(at, ',');
+        size_t len = end != NULL ? (size_t)(end - at) : strlen(at);
+        char step[16];
+
+        if (len == 0 || len >= sizeof step) {
+            _exit(86);
+        }
+        memcpy(step, at, len);
+        step[len] = '\0';
+        at = end != NULL ? end + 1 : at + len;
+        if (strcmp(step, "loop") == 0) {
+            at = steps;
+            continue;
+        }
+        if (step[0] == 's' && step[1] >= '0' && step[1] <= '9') {
+            sleep_for(atol(step + 1));
+            continue;
+        }
+        if (strcmp(step, "nosig") == 0) {
+            if (signal(SIGTERM, SIG_IGN) == SIG_ERR) {
+                _exit(96);
+            }
+            continue;
+        }
+        if (strcmp(step, "close") == 0) {
+            if (close(fd) != 0) {
+                _exit(85);
+            }
+            continue;
+        }
+        if (strcmp(step, "exit1") == 0) {
+            _exit(1);
+        }
+        if (heartbeat_encode(strcmp(step, "wrong") == 0 ? role % 3 + 1 : role,
+                             strcmp(step, "deg") == 0 ? 1 : 0, mono_ns(),
+                             m) != 0) {
+            _exit(84);
+        }
+        if (strcmp(step, "magic") == 0) {
+            m[0] = 'X';
+        }
+        if (strcmp(step, "half") == 0) {
+            send_bytes(fd, m, 8);
+        } else if (strcmp(step, "rest") == 0) {
+            send_bytes(fd, m + 8, 8);
+        } else if (strcmp(step, "part7") == 0) {
+            send_bytes(fd, m, 7);
+        } else if (strcmp(step, "ok") == 0 || strcmp(step, "deg") == 0 ||
+                   strcmp(step, "wrong") == 0 ||
+                   strcmp(step, "magic") == 0) {
+            send_bytes(fd, m, sizeof m);
+        } else {
+            _exit(83);    /* an unknown step is a test bug */
+        }
     }
 }
 
@@ -210,7 +345,18 @@ int main(int argc, char **argv)
         abort();
     } else if (strcmp(argv[2], "report") == 0) {
         handle_term();
-        report();
+        report(argc, argv);
+        wait_forever();
+    } else if (strcmp(argv[2], "beat") == 0 && argc >= 5) {
+        int fd = hb_fd_arg(argc, argv);
+        unsigned role = heartbeat_process_from_name(argv[3],
+                                                    strlen(argv[3]));
+
+        if (fd < 0 || role == 0) {
+            return 2;
+        }
+        handle_term();
+        beat(fd, role, argv[4]);
         wait_forever();
     } else if (strcmp(argv[2], "counter") == 0 && argc == 5) {
         if (counter(argv[3]) == 4) {
@@ -223,6 +369,8 @@ int main(int argc, char **argv)
             }
         }
         return 1;
+    } else if (strcmp(argv[2], "countexit") == 0 && argc == 6) {
+        return counter(argv[3]) <= atol(argv[4]) ? 1 : atoi(argv[5]);
     }
     return 97;
 }

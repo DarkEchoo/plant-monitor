@@ -17,7 +17,8 @@
 
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
 
-static char last_err[512];   /* the error text of the last parse() */
+static char last_err[512];   /* the error text of the last parse() or
+                                parse_output() */
 
 /* parse: run the parser on a NULL-terminated list; keep its error text. */
 static capture_args_result parse(char *const *args, capture_config *cfg,
@@ -268,6 +269,9 @@ static void test_usage_text(void)
     assert(strstr(out, "--store-dir DIR") != NULL);
     assert(strstr(out, "TEMPORARY per-sensor") != NULL);
     assert(strstr(out, "--hub-socket PATH") != NULL);
+    assert(strstr(out, "[--heartbeat-fd N]") != NULL);
+    assert(strstr(out, "--heartbeat-fd 3 for a NAME:hb=light|soil") != NULL);
+    assert(strstr(out, "--tick-ms is at most 20000") != NULL);
 }
 
 /* parse_store: capture_parse_args_store on a NULL-terminated list. */
@@ -365,6 +369,13 @@ static capture_args_result parse_output(char *const *args,
     r = capture_parse_args_output(argc, argv, cfg, out, err);
     assert(fflush(err) == 0);
     *err_bytes = ftell(err);
+    {
+        size_t n;
+
+        rewind(err);
+        n = fread(last_err, 1, sizeof last_err - 1, err);
+        last_err[n] = '\0';
+    }
     assert(fclose(err) == 0);
     return r;
 }
@@ -408,6 +419,7 @@ static void test_output(void)
     assert(out.hub_socket != NULL &&
            strcmp(out.hub_socket, "/run/plant/hub.sock") == 0);
     assert(out.store_dir == NULL);
+    assert(out.heartbeat_fd == -1);     /* no heartbeats unless asked */
 
     assert(parse_output(store, &cfg, &out, &err_bytes) == CAPTURE_ARGS_RUN);
     assert(out.store_dir != NULL && strcmp(out.store_dir, "store/soil") == 0);
@@ -435,6 +447,100 @@ static void test_output(void)
     assert(parse(hub, &cfg, &err_bytes) == CAPTURE_ARGS_ERROR);
     assert(strstr(last_err, "unknown argument '--hub-socket'") != NULL);
     assert(parse_store(hub, &cfg, &dir, &err_bytes) == CAPTURE_ARGS_ERROR);
+}
+
+/*
+ * test_heartbeat_fd: --heartbeat-fd N (3 or more, decimal), as the
+ * supervisor appends it after the other arguments, with either output.
+ * The plain and store parsers reject it as unknown.
+ */
+static void test_heartbeat_fd(void)
+{
+    static char *const hub_hb[] = {"--sensor", "light", "--bus", "1",
+                                   "--hub-socket", "h.sock",
+                                   "--heartbeat-fd", "3", NULL};
+    static char *const store_hb[] = {"--sensor", "soil", "--bus", "1",
+                                     "--store-dir", "d",
+                                     "--heartbeat-fd", "1023", NULL};
+    static char *const fd0[] = {"--sensor", "light", "--bus", "1",
+                                "--hub-socket", "h", "--heartbeat-fd", "0",
+                                NULL};
+    static char *const fd2[] = {"--sensor", "light", "--bus", "1",
+                                "--hub-socket", "h", "--heartbeat-fd", "2",
+                                NULL};
+    static char *const neg[] = {"--sensor", "light", "--bus", "1",
+                                "--hub-socket", "h", "--heartbeat-fd", "-3",
+                                NULL};
+    static char *const word[] = {"--sensor", "light", "--bus", "1",
+                                 "--hub-socket", "h", "--heartbeat-fd", "3x",
+                                 NULL};
+    static char *const huge[] = {"--sensor", "light", "--bus", "1",
+                                 "--hub-socket", "h", "--heartbeat-fd",
+                                 "2147483648", NULL};
+    static char *const twice[] = {"--heartbeat-fd", "3", "--sensor", "light",
+                                  "--bus", "1", "--hub-socket", "h",
+                                  "--heartbeat-fd", "4", NULL};
+    static char *const no_value[] = {"--sensor", "light", "--bus", "1",
+                                     "--hub-socket", "h", "--heartbeat-fd",
+                                     NULL};
+    static char *const no_output[] = {"--sensor", "light", "--bus", "1",
+                                      "--heartbeat-fd", "3", NULL};
+    static char *const slow[] = {"--sensor", "light", "--bus", "1",
+                                 "--hub-socket", "h", "--tick-ms", "20001",
+                                 "--heartbeat-fd", "3", NULL};
+    static char *const edge[] = {"--sensor", "light", "--bus", "1",
+                                 "--hub-socket", "h", "--tick-ms", "20000",
+                                 "--heartbeat-fd", "3", NULL};
+    static char *const slow_no_hb[] = {"--sensor", "light", "--bus", "1",
+                                       "--hub-socket", "h", "--tick-ms",
+                                       "60000", NULL};
+    static char *const *const bad[] = {fd0, fd2, neg, word, huge, twice,
+                                       no_value, no_output, slow};
+    static char *const plain[] = {"--sensor", "light", "--bus", "1",
+                                  "--heartbeat-fd", "3", NULL};
+    capture_config cfg;
+    capture_output out;
+    const char *dir = NULL;
+    long err_bytes;
+    size_t i;
+
+    assert(parse_output(hub_hb, &cfg, &out, &err_bytes) == CAPTURE_ARGS_RUN);
+    assert(err_bytes == 0 && out.heartbeat_fd == 3);
+    assert(out.hub_socket != NULL && strcmp(out.hub_socket, "h.sock") == 0);
+    assert(parse_output(store_hb, &cfg, &out, &err_bytes) ==
+           CAPTURE_ARGS_RUN);
+    assert(out.heartbeat_fd == 1023 && out.store_dir != NULL);
+
+    for (i = 0; i < COUNT_OF(bad); i++) {
+        capture_output before;
+
+        memset(&out, 0x5a, sizeof out);
+        before = out;
+        assert(parse_output(bad[i], &cfg, &out, &err_bytes) ==
+               CAPTURE_ARGS_ERROR);
+        assert(err_bytes > 0);
+        assert(memcmp(&out, &before, sizeof out) == 0);
+    }
+    /* One heartbeat per tick must beat the 30 s deadline: with
+     * --heartbeat-fd the tick is at most 20 s; without it, unchanged. */
+    assert(parse_output(edge, &cfg, &out, &err_bytes) == CAPTURE_ARGS_RUN);
+    assert(cfg.tick_period_ns == INT64_C(20000000000) &&
+           out.heartbeat_fd == 3);
+    assert(parse_output(slow, &cfg, &out, &err_bytes) == CAPTURE_ARGS_ERROR);
+    assert(strstr(last_err, "with --heartbeat-fd, --tick-ms must be at "
+                            "most 20000") != NULL);
+    assert(parse_output(slow_no_hb, &cfg, &out, &err_bytes) ==
+           CAPTURE_ARGS_RUN);
+    assert(out.heartbeat_fd == -1);
+    assert(parse_output(fd2, &cfg, &out, &err_bytes) == CAPTURE_ARGS_ERROR);
+    assert(strstr(last_err, "--heartbeat-fd must be a decimal descriptor "
+                            "number from 3 to") != NULL);
+
+    assert(parse(plain, &cfg, &err_bytes) == CAPTURE_ARGS_ERROR);
+    assert(strstr(last_err, "unknown argument '--heartbeat-fd'") != NULL);
+    assert(parse_store(store_hb, &cfg, &dir, &err_bytes) ==
+           CAPTURE_ARGS_ERROR);
+    assert(strstr(last_err, "unknown argument '--heartbeat-fd'") != NULL);
 }
 
 /* test_exit_status: 0 only for a clean stop, 2 for usage, 1 otherwise. */
@@ -467,6 +573,7 @@ int main(void)
     test_usage_text();
     test_store_dir();
     test_output();
+    test_heartbeat_fd();
     test_exit_status();
 
     puts("capture argument tests passed (parsing only; no device, clock "

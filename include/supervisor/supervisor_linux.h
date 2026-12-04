@@ -9,9 +9,12 @@
  * The plant-supervisor process around the policy in supervisor.h.
  *
  * DETECTS: a child that exits or is killed by a signal (waitpid after
- * SIGCHLD). DOES NOT DETECT: a child that is alive but stuck. That needs
- * the heartbeat pipe ("Heartbeat messages" in docs/design.md), which is
- * not built yet. A stuck child is never restarted by this version.
+ * SIGCHLD), and a ":hb" child that is alive but sends no valid heartbeat
+ * in time (see "Heartbeats" below). DOES NOT DETECT: a stuck child
+ * started without ":hb". The heartbeat contract (ipc/heartbeat.h) was
+ * agreed by Michael on PR #32, 2026-12-03. plant-capture sends
+ * heartbeats (--heartbeat-fd); plant-hub does not yet, so the hub must not be given ":hb" until it
+ * does (it would be found hung 60 s after every start).
  *
  * Startup, in this order:
  * 1. Ignore SIGPIPE; catch SIGCHLD and three stop requests: SIGTERM
@@ -72,6 +75,48 @@
  * signal mask is restored, so a stop or parent-death SIGTERM that is
  * already pending ends it before execv. A child gets the supervisor's
  * original signal mask, except that SIGTERM is always unblocked.
+ *
+ * Heartbeats (":hb=ROLE" children only). Each run gets a new pipe: the
+ * write end is fd 3 in the child (O_NONBLOCK, not close-on-exec; every
+ * descriptor from 4 up is closed), and "--heartbeat-fd 3" is appended to
+ * its arguments. The supervisor keeps the read end (non-blocking,
+ * close-on-exec), waits on it in pselect and reads it until empty.
+ * - The first valid message is due hb_first_ns after execv succeeded
+ *   (logged as due_mono_ns), each later one hb_timeout_ns after the last
+ *   valid one was read, by the supervisor's own clock; mono_ns in the
+ *   message is never used.
+ * - heartbeat_first and child_state (OK/DEGRADED changes) are logged.
+ *   DEGRADED never causes a restart.
+ * - A malformed message (heartbeat_malformed reason=...) never moves the
+ *   deadline; the first 10 per run are logged, the rest counted: each
+ *   ":hb" child_exit line ends with that run's hb_valid, hb_malformed and
+ *   hb_partial, and the periodic heartbeat line has hb_malformed (all
+ *   runs).
+ * - Reads are bounded: at most 16 reads (4 KiB) per loop pass for a
+ *   running child, so a child writing faster than the supervisor reads
+ *   cannot starve the stop, deadline and reap checks. The pipe of a child
+ *   that has ended is drained with up to 1024 reads (256 KiB, four times a
+ *   default pipe); past that, heartbeat_drain_capped is logged once and
+ *   the rest is discarded.
+ * - At end-of-file or a read error, an unfinished message is discarded
+ *   (heartbeat_partial) and the read end is closed; a child still
+ *   running is hung at its deadline (child_hung pipe_open=0).
+ * - A hung child: child_hung (with counts, detected_mono_ns and
+ *   kill_due_mono_ns), SIGTERM, then SIGKILL stop_first_ns (stop_last_ns
+ *   for :last) after detection. It ends as end=hung and
+ *   follows the restart rules (":once" is respected). A stop request
+ *   during this wins: the run then ends as a stopped one, and the stop
+ *   sequence's own SIGTERM and SIGKILL deadline replace the hang's
+ *   (so the child may get a second SIGTERM).
+ *
+ * Degraded children (any child). After SUPERVISOR_DEGRADED_FAILURES
+ * failed runs in a row, child_degraded is logged once; it is still
+ * retried with backoff. (Once the hub runs without ":once", a hub that
+ * refuses a damaged log is retried like this; the supervisor never
+ * touches the log file. With ":once" it is not retried at all.) A run
+ * that lasts reset_after_ns logs child_recovered, while it runs or at
+ * its end. The periodic heartbeat line counts degraded children (not
+ * given-up ones) and hangs.
  *
  * Stop (any of the three stop requests): cancel pending restarts, SIGTERM
  * every child not marked :last, SIGKILL any still running after
