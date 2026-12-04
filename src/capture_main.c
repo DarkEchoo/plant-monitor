@@ -137,14 +137,16 @@ int main(int argc, char **argv)
     capture_linux_env(&env);
 
     /* Checked before any sink opens, so a bad descriptor leaves nothing
-     * to close. */
+     * to close. An invalid descriptor is a configuration error (exit 2,
+     * not restarted by plant-supervisor); a failed fcntl on a valid one
+     * is a runtime error (exit 1). */
     if (output.heartbeat_fd >= 0) {
         err = capture_hb_pipe_prepare_fd(output.heartbeat_fd);
         if (err != 0) {
             fprintf(stderr, "%s: --heartbeat-fd %d is not usable: %s\n",
                     program, output.heartbeat_fd,
                     err == EINVAL ? "not open for writing" : strerror(err));
-            return 1;
+            return capture_hb_pipe_prepare_exit_status(err);
         }
     }
 

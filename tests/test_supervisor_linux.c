@@ -1810,7 +1810,7 @@ static pid_t guard_getppid(void)
 static void test_child_guard(void)
 {
     supervisor_sys sys = {guard_set, guard_getppid, guard_hook, NULL,
-                          pselect};
+                          pselect, read};
 
     memset(&g_guard, 0, sizeof g_guard);
     g_guard.ppid = 42;
@@ -2297,6 +2297,91 @@ static void test_hb_kill(void)
     ctx_close(&c);
 }
 
+/* flood_read: a heartbeat pipe that never runs dry: every read returns
+ * 256 bytes that fail the magic check, whatever the child writes. Runs in
+ * P; if this test has died (a failed assertion, for example if the read
+ * cap regressed and P's loop starved, so its parent-death SIGTERM is
+ * never acted on), P exits instead of spinning on. */
+static ssize_t flood_read(int fd, void *buf, size_t len)
+{
+    (void)fd;
+    if (getppid() != g_test_pid) {
+        _exit(99);
+    }
+    memset(buf, 'X', len);
+    return (ssize_t)len;
+}
+
+/*
+ * test_hb_read_flood: a heartbeat pipe that never runs dry (flood_read)
+ * must not starve the loop. Before the per-pass read cap, the supervisor
+ * read until EAGAIN, so a child (or a descendant) writing faster than it
+ * reads kept it from its deadline, stop and reap checks: on the desktop,
+ * a supervisor slowed by Valgrind ignored SIGTERM for over 60 s under a
+ * fake child's malformed flood. Here, deterministically:
+ * - the child is still found hung at its deadline;
+ * - exactly 10 heartbeat_malformed lines, then only counted: the
+ *   periodic heartbeat line and the child_exit line carry the counts;
+ * - draining the pipe after the child ended is capped and logged;
+ * - a stop request still ends the supervisor cleanly.
+ */
+static void test_hb_read_flood(void)
+{
+    ctx c;
+    supervisor_options o;
+    supervisor_timing t;
+    supervisor_sys sys = supervisor_real_sys;
+    char a_ev[PATH_CAP];
+    char line[1024];
+    char nth_exit[1024];
+    uint64_t start_ns;
+    uint64_t due_ns;
+    uint64_t hung_ns;
+    int beats;
+    pid_t p;
+
+    sys.read = flood_read;
+    ctx_open(&c);
+    fast_timing(&t);
+    {
+        char *words[] = {"--", "a:hb=light:once", g_fake,
+                         (char *)ev(&c, "a", a_ev), "beat", "light",
+                         "s60000", NULL};
+        make_opts(&c, words, &o);
+    }
+    p = start_sup(&c, &o, &t, &sys, c.log);
+    assert(wait_lines(c.log, "event=child_exit * name=a ", "end=hung", 1,
+                      WAIT_MS));
+    assert(nth_line(c.log, "event=child_start * name=a ", NULL, 1, line,
+                    sizeof line));
+    start_ns = field(line, " mono_ns=");
+    due_ns = field(line, " due_mono_ns=");
+    assert(due_ns <= start_ns + 600 * MS);
+    hung_ns = line_ns(c.log, "event=child_hung * name=a ", NULL, 1);
+    assert(hung_ns >= due_ns);
+    assert(hung_ns <= due_ns + 300 * MS);
+    assert(count_lines(c.log, "event=heartbeat_malformed * name=a ", NULL)
+           == 10);
+    assert(count_lines(c.log, "event=heartbeat_drain_capped * name=a ",
+                       "reads=1024 ") == 1);
+    assert(nth_line(c.log, "event=child_exit * name=a ", NULL, 1, nth_exit,
+                    sizeof nth_exit));
+    assert(field(nth_exit, " hb_malformed=") > 10);
+    assert(field(nth_exit, " hb_valid=") == 0);
+    assert(field(nth_exit, " hb_partial=") == 0);
+    /* a periodic line written after the run ended carries the total */
+    beats = count_lines(c.log, "event=heartbeat ", "hb_malformed=");
+    assert(wait_lines(c.log, "event=heartbeat ", "hb_malformed=", beats + 1,
+                      WAIT_MS));
+    assert(nth_line(c.log, "event=heartbeat ", "hb_malformed=", beats + 1,
+                    line, sizeof line));
+    assert(field(line, " hb_malformed=") ==
+           field(nth_exit, " hb_malformed="));   /* the only run */
+    expect_clean_exit(&c, stop_sup(p));
+    assert(count_lines(c.log, "event=child_start * name=a ", NULL) == 1);
+    ctx_close(&c);
+}
+
 /* test_hb_malformed: messages that never pass the checks (another
  * process's number, then a bad magic) are logged with their reason, at
  * most 10 per run, never reset the deadline, so the child is hung. */
@@ -2617,6 +2702,93 @@ static void test_hb_capture_sim(void)
     ctx_close(&c);
 }
 
+/*
+ * run_capture_sim: run test-capture-sim (the real plant-capture main with
+ * a fake, failing I2C device; SIMULATED) for the soil sensor with
+ * --heartbeat-fd 9, where fd 9 in the child is hb_fd (or closed if
+ * hb_fd < 0). Its stdout goes to out_path. Returns the wait status.
+ */
+static int run_capture_sim(const ctx *c, int hb_fd, const char *out_path)
+{
+    char sock[PATH_CAP];
+    int status;
+    pid_t pid;
+
+    path_in(sock, c->dir, "no-hub.sock");
+    pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                       0600);
+        char *argv[] = {g_capture_sim, "--sensor", "soil", "--bus", "1",
+                        "--hub-socket", sock, "--tick-ms", "100",
+                        "--every", "1", "--heartbeat-fd", "9", NULL};
+
+        if (out < 0 || dup2(out, STDOUT_FILENO) < 0 ||
+            dup2(out, STDERR_FILENO) < 0) {
+            _exit(90);
+        }
+        if (hb_fd >= 0 ? dup2(hb_fd, 9) != 9
+                       : (close(9) != 0 && errno != EBADF)) {
+            _exit(91);
+        }
+        execv(g_capture_sim, argv);
+        _exit(92);
+    }
+    assert(wait_pid(pid, &status, WAIT_MS));
+    return status;
+}
+
+/*
+ * test_capture_hb_exit_codes: plant-capture's exit status for heartbeat
+ * descriptors (Michael's review of #33). An invalid --heartbeat-fd is a
+ * configuration error, exit 2, before any sink opens: a closed fd, and
+ * the read end of a pipe. A heartbeat pipe that fails while running (the
+ * read end closed: EPIPE) is a runtime error, exit 1, logged as
+ * heartbeat_pipe_failed with the heartbeat's mono_ns.
+ */
+static void test_capture_hb_exit_codes(void)
+{
+    ctx c;
+    char out[PATH_CAP];
+    char text[1 << 14];
+    const char *line;
+    int p[2];
+    int status;
+
+    ctx_open(&c);
+    path_in(out, c.dir, "capture.out");
+
+    status = run_capture_sim(&c, -1, out);              /* not open */
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 2);
+    read_file(out, text, sizeof text);
+    assert(strstr(text, "--heartbeat-fd 9 is not usable: Bad file "
+                        "descriptor") != NULL);
+    assert(strstr(text, "event=heartbeat ") == NULL);   /* never ran */
+
+    assert(pipe(p) == 0);
+    status = run_capture_sim(&c, p[0], out);            /* read-only */
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 2);
+    read_file(out, text, sizeof text);
+    assert(strstr(text, "--heartbeat-fd 9 is not usable: not open for "
+                        "writing") != NULL);
+    assert(strstr(text, "event=heartbeat ") == NULL);
+
+    assert(close(p[0]) == 0);                           /* reader gone */
+    status = run_capture_sim(&c, p[1], out);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+    assert(close(p[1]) == 0);
+    read_file(out, text, sizeof text);
+    line = strstr(text, "SIMULATED sensor=soil event=heartbeat_pipe_failed "
+                        "tick=");
+    assert(line != NULL);
+    line = strstr(line, " mono_ns=");
+    assert(line != NULL && line[9] >= '1' && line[9] <= '9');
+    assert(strstr(text, " errno=32 ") != NULL);         /* EPIPE */
+    assert(strstr(text, "LIVE") == NULL);
+    ctx_close(&c);
+}
+
 /* test_degraded_gave_up: a degraded child that then exits 2 (a
  * configuration error) gives up and is no longer counted as degraded in
  * the heartbeat line; it is counted as given up. */
@@ -2711,12 +2883,14 @@ int main(int argc, char **argv)
     test_hb_never();
     test_hb_kill();
     test_hb_malformed();
+    test_hb_read_flood();
     test_hb_partial_exit();
     test_hb_closed();
     test_hb_degraded_state();
     test_hb_child_environment();
     test_hb_stop_while_hung();
     test_hb_capture_sim();
+    test_capture_hb_exit_codes();
     test_degraded();
     test_degraded_gave_up();
 #ifdef __linux__

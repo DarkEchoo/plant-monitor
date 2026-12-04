@@ -88,7 +88,16 @@
  * - heartbeat_first and child_state (OK/DEGRADED changes) are logged.
  *   DEGRADED never causes a restart.
  * - A malformed message (heartbeat_malformed reason=...) never moves the
- *   deadline; the first 10 per run are logged, the rest counted.
+ *   deadline; the first 10 per run are logged, the rest counted: each
+ *   ":hb" child_exit line ends with that run's hb_valid, hb_malformed and
+ *   hb_partial, and the periodic heartbeat line has hb_malformed (all
+ *   runs).
+ * - Reads are bounded: at most 16 reads (4 KiB) per loop pass for a
+ *   running child, so a child writing faster than the supervisor reads
+ *   cannot starve the stop, deadline and reap checks. The pipe of a child
+ *   that has ended is drained with up to 1024 reads (256 KiB, four times a
+ *   default pipe); past that, heartbeat_drain_capped is logged once and
+ *   the rest is discarded.
  * - At end-of-file or a read error, an unfinished message is discarded
  *   (heartbeat_partial) and the read end is closed; a child still
  *   running is hung at its deadline (child_hung pipe_open=0).

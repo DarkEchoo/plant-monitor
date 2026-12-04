@@ -38,6 +38,16 @@
 #define EMERGENCY_POLL_NS UINT64_C(50000000)   /* 50 ms */
 #define CLOSE_LIMIT_CAP 65536L                  /* fds closed in a child */
 #define HB_READ_CAP 256                         /* bytes per heartbeat read */
+/* Heartbeat reads per loop pass for a running child (16 x 256 bytes =
+ * 256 messages; a healthy child sends one per tick). A child that writes
+ * faster than this cannot keep the loop from its stop, deadline and reap
+ * checks: the rest is read on the next pass. */
+#define HB_READS_PER_PASS 16u
+/* Reads when draining the pipe of a child that has ended: four times a
+ * default 64 KiB pipe (256 KiB). Past that (a descendant still writing to
+ * the inherited end, or a child that enlarged its pipe), the rest is
+ * discarded and heartbeat_drain_capped is logged once. */
+#define HB_READS_FINAL 1024u
 #define HB_MALFORMED_LOG_MAX 10u                /* logged per run; then counted */
 
 /* Child start stages reported through the close-on-exec pipe. */
@@ -103,6 +113,7 @@ typedef struct {
     uint64_t next_heartbeat_ns;
     unsigned long restarts;
     unsigned long hangs;        /* child_hung events */
+    uint64_t hb_malformed_total; /* every malformed message, all runs */
     int hb_children;            /* children started with ":hb" */
     unsigned long log_failures;
     sigset_t orig_mask;
@@ -146,7 +157,7 @@ static int real_set_parent_death_signal(int signal_number)
 }
 
 const supervisor_sys supervisor_real_sys = {
-    real_set_parent_death_signal, getppid, NULL, NULL, pselect
+    real_set_parent_death_signal, getppid, NULL, NULL, pselect, read
 };
 
 /* supervisor_child_guard: see supervisor_linux_sys.h. */
@@ -692,6 +703,7 @@ static void on_heartbeat(void *ctx, heartbeat_check check,
 
     if (check != HEARTBEAT_VALID) {
         c->hb_malformed++;
+        h->s->hb_malformed_total++;
         if (c->hb_malformed <= HB_MALFORMED_LOG_MAX) {
             logf_event(h->s, "heartbeat_malformed", " name=%s pid=%ld "
                        "reason=%s count=%" PRIu64 "%s", c->spec->name,
@@ -724,7 +736,9 @@ static void on_heartbeat(void *ctx, heartbeat_check check,
 }
 
 /*
- * read_heartbeat: read c's pipe until it is empty. At end-of-file (the
+ * read_heartbeat: read c's pipe until it is empty, or for at most
+ * HB_READS_PER_PASS reads (HB_READS_FINAL when final); the rest is read on
+ * the next pass. At end-of-file (the
  * child closed it or exited) or a read error, a partial message is
  * discarded and logged, and the pipe is closed; a child still running is
  * then found hung at its deadline. final: the child has been reaped.
@@ -735,6 +749,8 @@ static void read_heartbeat(sup *s, slot *c, uint64_t now, int final)
     hb_ctx h;
     int closing = 0;
     size_t partial;
+    unsigned reads = 0;
+    unsigned max_reads = final ? HB_READS_FINAL : HB_READS_PER_PASS;
 
     if (c->hb_fd < 0) {
         return;
@@ -743,7 +759,19 @@ static void read_heartbeat(sup *s, slot *c, uint64_t now, int final)
     h.c = c;
     h.now = now;
     for (;;) {
-        ssize_t n = read(c->hb_fd, buf, sizeof buf);
+        ssize_t n;
+
+        if (reads == max_reads) {
+            if (final) {
+                logf_event(s, "heartbeat_drain_capped", " name=%s pid=%ld "
+                           "reads=%u note=\"data still left after the "
+                           "child ended; the rest is discarded\"",
+                           c->spec->name, (long)c->pid, reads);
+            }
+            break;        /* running: the rest is read on the next pass */
+        }
+        reads++;
+        n = s->sys->read(c->hb_fd, buf, sizeof buf);
 
         if (n > 0) {
             heartbeat_reader_feed(&c->hb, buf, (size_t)n, on_heartbeat, &h);
@@ -1063,22 +1091,31 @@ static void log_exit(sup *s, const slot *c, int status, uint64_t runtime_ns,
                      supervisor_end end)
 {
     int core = 0;
+    char hb[128] = "";
 
 #ifdef WCOREDUMP
     core = WIFSIGNALED(status) && WCOREDUMP(status) ? 1 : 0;
 #endif
+    if (c->spec->heartbeat_process != 0) {
+        /* this run's heartbeat summary (malformed ones past the logged
+         * ten are only counted) */
+        (void)snprintf(hb, sizeof hb, " hb_valid=%" PRIu64
+                       " hb_malformed=%" PRIu64 " hb_partial=%" PRIu64,
+                       c->hb_valid, c->hb_malformed, c->hb_partial);
+    }
     if (WIFSIGNALED(status)) {
         logf_event(s, "child_exit", " name=%s pid=%ld signal=%d core=%d "
-                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d",
+                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d%s",
                    c->spec->name, (long)c->pid, WTERMSIG(status), core,
                    runtime_ns, supervisor_end_name(end),
-                   c->term_sent || s->stopping);
+                   c->term_sent || s->stopping, hb);
     } else {
         logf_event(s, "child_exit", " name=%s pid=%ld exit_status=%d "
-                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d",
+                   "runtime_ns=%" PRIu64 " end=%s stop_requested=%d%s",
                    c->spec->name, (long)c->pid,
                    WIFEXITED(status) ? WEXITSTATUS(status) : -1, runtime_ns,
-                   supervisor_end_name(end), c->term_sent || s->stopping);
+                   supervisor_end_name(end), c->term_sent || s->stopping,
+                   hb);
     }
 }
 
@@ -1262,10 +1299,12 @@ static void heartbeat(sup *s, uint64_t now)
                     s->slots[i].state != SLOT_GAVE_UP;
     }
     logf_event(s, "heartbeat", " running=%d waiting=%d gave_up=%d "
-               "restarts=%lu degraded=%d hangs=%lu hang_detection=%s",
+               "restarts=%lu degraded=%d hangs=%lu hang_detection=%s "
+               "hb_malformed=%" PRIu64,
                count_slots(s, SLOT_RUNNING), count_slots(s, SLOT_WAITING),
                count_slots(s, SLOT_GAVE_UP), s->restarts, degraded,
-               s->hangs, s->hb_children > 0 ? "heartbeat" : "none");
+               s->hangs, s->hb_children > 0 ? "heartbeat" : "none",
+               s->hb_malformed_total);
     s->next_heartbeat_ns = add_sat(now, s->t->heartbeat_ns);
 }
 

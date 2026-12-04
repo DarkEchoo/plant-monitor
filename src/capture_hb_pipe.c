@@ -75,6 +75,15 @@ int capture_hb_pipe_prepare_fd(int fd)
     return 0;
 }
 
+/* capture_hb_pipe_prepare_exit_status: see capture_hb_pipe.h. */
+int capture_hb_pipe_prepare_exit_status(int err)
+{
+    if (err == 0) {
+        return 0;
+    }
+    return err == EBADF || err == EINVAL ? 2 : 1;
+}
+
 /* capture_hb_pipe_sink: see capture_hb_pipe.h. */
 capture_sink capture_hb_pipe_sink(capture_hb_pipe *hb)
 {
@@ -98,20 +107,34 @@ int capture_hb_pipe_emit_sample(void *ctx, const capture_sample *sample)
 }
 
 /*
- * log_pipe_event: one heartbeat_pipe_* line. A failed log write is not
- * returned: the pipe result decides, and the inner sink reports a broken
- * log on its own next write.
+ * log_pipe_event: one heartbeat_pipe_* line, with the monotonic time read
+ * for this heartbeat: mono_ns=<n>, or mono_ns=none and a trailing
+ * mono_errno=<e> if that read failed (the capture log's convention; a
+ * time is never invented). A failed log write is not returned: the pipe
+ * result decides, and the inner sink reports a broken log on its own next
+ * write.
  */
 static void log_pipe_event(const capture_hb_pipe *hb,
                            const capture_heartbeat *h, const char *event,
-                           int err, const char *note)
+                           int64_t mono_ns, int mono_errno, int err,
+                           const char *note)
 {
-    (void)fprintf(hb->log, "%s sensor=%s event=%s tick=%" PRIu64
-                  " fd=%d errno=%d errno_text=\"%s\" sent=%" PRIu64
-                  " skipped_full=%" PRIu64 " note=\"%s\"\n",
+    (void)fprintf(hb->log, "%s sensor=%s event=%s tick=%" PRIu64,
                   h->is_simulated ? "SIMULATED" : "LIVE",
-                  capture_sensor_name(h->sensor), event, h->tick, hb->fd,
-                  err, strerror(err), hb->sent, hb->skipped_full, note);
+                  capture_sensor_name(h->sensor), event, h->tick);
+    if (mono_errno == 0) {
+        (void)fprintf(hb->log, " mono_ns=%" PRId64, mono_ns);
+    } else {
+        (void)fprintf(hb->log, " mono_ns=none");
+    }
+    (void)fprintf(hb->log, " fd=%d errno=%d errno_text=\"%s\" sent=%" PRIu64
+                  " skipped_full=%" PRIu64 " note=\"%s\"",
+                  hb->fd, err, strerror(err), hb->sent, hb->skipped_full,
+                  note);
+    if (mono_errno != 0) {
+        (void)fprintf(hb->log, " mono_errno=%d", mono_errno);
+    }
+    (void)fputc('\n', hb->log);
 }
 
 /* capture_hb_pipe_emit_heartbeat: see capture_hb_pipe.h. */
@@ -122,6 +145,7 @@ int capture_hb_pipe_emit_heartbeat(void *ctx,
     uint8_t msg[HEARTBEAT_MESSAGE_BYTES];
     int64_t now_ns = 0;
     uint64_t mono_ns = 0;
+    int clock_err;
     ssize_t n;
     int err;
 
@@ -132,8 +156,12 @@ int capture_hb_pipe_emit_heartbeat(void *ctx,
     if (err != 0) {
         return err;
     }
-    if (capture_read_clock_ns(hb->env, CAPTURE_CLOCK_MONOTONIC, &now_ns) ==
-            0 && now_ns >= 0) {
+    clock_err = capture_read_clock_ns(hb->env, CAPTURE_CLOCK_MONOTONIC,
+                                      &now_ns);
+    if (clock_err == 0 && now_ns < 0) {
+        clock_err = ERANGE;       /* not a monotonic time; not used */
+    }
+    if (clock_err == 0) {
         mono_ns = (uint64_t)now_ns;
     } else {
         hb->clock_failures++;     /* the contract's 0: "clock read failed" */
@@ -155,8 +183,8 @@ int capture_hb_pipe_emit_heartbeat(void *ctx,
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         err = errno;
         hb->skipped_full++;
-        log_pipe_event(hb, heartbeat, "heartbeat_pipe_full", err,
-                       "the supervisor is not reading; this heartbeat "
+        log_pipe_event(hb, heartbeat, "heartbeat_pipe_full", now_ns,
+                       clock_err, err, "the supervisor is not reading; this heartbeat "
                        "was skipped");
         return 0;
     }
@@ -164,8 +192,8 @@ int capture_hb_pipe_emit_heartbeat(void *ctx,
     if (err == 0) {
         err = EIO;                /* a failed write that set no errno */
     }
-    log_pipe_event(hb, heartbeat, "heartbeat_pipe_failed", err,
-                   n < 0 ? "capture stops (exit 1)"
+    log_pipe_event(hb, heartbeat, "heartbeat_pipe_failed", now_ns, clock_err,
+                   err, n < 0 ? "capture stops (exit 1)"
                          : "short write; capture stops (exit 1)");
     return err;
 }

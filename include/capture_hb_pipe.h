@@ -35,7 +35,10 @@
  * Samples go to the inner sink unchanged.
  *
  * Log lines use the capture log's form: "<LIVE|SIMULATED> sensor=<name>
- * event=heartbeat_pipe_full|heartbeat_pipe_failed tick=<n> ...".
+ * event=heartbeat_pipe_full|heartbeat_pipe_failed tick=<n> mono_ns=<n>
+ * ...". mono_ns is the time read for that heartbeat; if the read failed
+ * it is "none" and the line ends with mono_errno=<e> (as in the capture
+ * log), never an invented time.
  */
 
 /* The write seam: write(2) in plant-capture, a script in the tests. */
@@ -77,6 +80,16 @@ void capture_hb_pipe_set_write(capture_hb_pipe *hb, capture_hb_write_fn fn,
  * of a failed fcntl.
  */
 int capture_hb_pipe_prepare_fd(int fd);
+
+/*
+ * capture_hb_pipe_prepare_exit_status: plant-capture's exit status for a
+ * capture_hb_pipe_prepare_fd result. 0 for 0; 2 (a configuration error,
+ * like a usage error) for an invalid descriptor: EBADF (not open) or
+ * EINVAL (not open for writing); 1 for any other errno (a failed system
+ * call on a valid descriptor). Heartbeat pipe failures while running are
+ * not configuration errors: they end the run with exit 1.
+ */
+int capture_hb_pipe_prepare_exit_status(int err);
 
 /* capture_hb_pipe_sink: the capture_sink that routes through hb. */
 capture_sink capture_hb_pipe_sink(capture_hb_pipe *hb);

@@ -27,6 +27,10 @@ typedef struct supervisor_sys {
      * reach the fatal path. Must not be NULL. */
     int (*pselect)(int nfds, fd_set *r, fd_set *w, fd_set *e,
                    const struct timespec *timeout, const sigset_t *mask);
+    /* Heartbeat pipe reads: read(2) in production; a test makes it never
+     * run dry, to show the loop still stops and checks deadlines. Must
+     * not be NULL. */
+    ssize_t (*read)(int fd, void *buf, size_t len);
 } supervisor_sys;
 
 extern const supervisor_sys supervisor_real_sys;

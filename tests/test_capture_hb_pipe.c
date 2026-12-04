@@ -251,7 +251,8 @@ static void test_clock_failure(void)
 }
 
 /* test_write_errors: EINTR retried; EAGAIN logged and skipped (0);
- * EPIPE, EIO and a short write logged and returned (capture exits 1). */
+ * EPIPE, EIO and a short write logged and returned (capture exits 1).
+ * Each line carries the heartbeat's monotonic time (mono_ns). */
 static void test_write_errors(void)
 {
     static const struct {
@@ -260,12 +261,16 @@ static void test_write_errors(void)
         int want;
         const char *event;
     } cases[] = {
-        {EAGAIN, -1, 0, "event=heartbeat_pipe_full tick=3 fd=7 errno=11 "},
-        {EPIPE, -1, EPIPE,
-         "event=heartbeat_pipe_failed tick=3 fd=7 errno=32 "},
-        {EIO, -1, EIO, "event=heartbeat_pipe_failed tick=3 fd=7 errno=5 "},
-        {0, 9, EIO, "event=heartbeat_pipe_failed tick=3 fd=7 errno=5 "},
-        {0, -2, EIO, "event=heartbeat_pipe_failed tick=3 fd=7 errno=5 "},
+        {EAGAIN, -1, 0, "event=heartbeat_pipe_full tick=3 "
+                        "mono_ns=7000000001 fd=7 errno=11 "},
+        {EPIPE, -1, EPIPE, "event=heartbeat_pipe_failed tick=3 "
+                           "mono_ns=7000000001 fd=7 errno=32 "},
+        {EIO, -1, EIO, "event=heartbeat_pipe_failed tick=3 "
+                       "mono_ns=7000000001 fd=7 errno=5 "},
+        {0, 9, EIO, "event=heartbeat_pipe_failed tick=3 "
+                    "mono_ns=7000000001 fd=7 errno=5 "},
+        {0, -2, EIO, "event=heartbeat_pipe_failed tick=3 "
+                     "mono_ns=7000000001 fd=7 errno=5 "},
     };
     size_t i;
 
@@ -280,6 +285,7 @@ static void test_write_errors(void)
 
         assert(log != NULL);
         memset(&w, 0, sizeof w);
+        w.now_ns = 7 * SEC + 1;
         /* EINTR twice first: retried, never reported */
         w.script_errno[0] = EINTR;
         w.script_errno[1] = EINTR;
@@ -298,6 +304,7 @@ static void test_write_errors(void)
             assert(0);
         }
         assert(strchr(text, '\n') == text + strlen(text) - 1);  /* 1 line */
+        assert(strstr(text, "mono_errno") == NULL);   /* the clock was ok */
         /* after a skipped (EAGAIN) heartbeat, the next one is sent */
         if (cases[i].want == 0) {
             assert(capture_hb_pipe_emit_heartbeat(&hb, &h) == 0);
@@ -305,6 +312,80 @@ static void test_write_errors(void)
         }
         assert(fclose(log) == 0);
     }
+}
+
+/* test_pipe_event_clock_failure: when the heartbeat's clock read fails,
+ * the heartbeat_pipe_full and heartbeat_pipe_failed lines say
+ * mono_ns=none and end with mono_errno=<e> (the capture log's
+ * convention); no time is invented. The pipe result is unchanged. */
+static void test_pipe_event_clock_failure(void)
+{
+    static const struct {
+        int err;
+        int want;
+        const char *start;
+    } cases[] = {
+        {EAGAIN, 0, "SIMULATED sensor=soil event=heartbeat_pipe_full tick=4 "
+                    "mono_ns=none fd=7 errno=11 "},
+        {EPIPE, EPIPE, "SIMULATED sensor=soil event=heartbeat_pipe_failed "
+                       "tick=4 mono_ns=none fd=7 errno=32 "},
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        world w;
+        capture_env env;
+        capture_hb_pipe hb;
+        capture_heartbeat h = beat(CAPTURE_SENSOR_SOIL, CAPTURE_STATE_OK, 4);
+        FILE *log = tmpfile();
+        const char *text;
+        size_t len;
+
+        assert(log != NULL);
+        memset(&w, 0, sizeof w);
+        w.now_ns = 5 * SEC;            /* must not appear: the read fails */
+        w.clock_errno = EINVAL;
+        w.script_errno[0] = cases[i].err;
+        w.script_len[0] = -1;
+        w.script_n = 1;
+        setup(&w, &env, &hb, CAPTURE_SENSOR_SOIL, log);
+        assert(capture_hb_pipe_emit_heartbeat(&hb, &h) == cases[i].want);
+        assert(hb.clock_failures == 1 && hb.sent == 0);
+        text = log_text(log);
+        len = strlen(text);
+        if (strncmp(text, cases[i].start, strlen(cases[i].start)) != 0) {
+            fprintf(stderr, "want \"%s\" at the start of: %s",
+                    cases[i].start, text);
+            assert(0);
+        }
+        assert(len > 15 && strcmp(text + len - 15, " mono_errno=22\n") == 0);
+        assert(strstr(text, "5000000000") == NULL);
+        assert(strchr(text, '\n') == text + len - 1);       /* one line */
+        assert(fclose(log) == 0);
+    }
+}
+
+/* test_prepare_exit_status: an invalid descriptor (EBADF, EINVAL) is a
+ * configuration error, exit 2; another failed fcntl is exit 1. */
+static void test_prepare_exit_status(void)
+{
+    int p[2];
+
+    assert(capture_hb_pipe_prepare_exit_status(0) == 0);
+    assert(capture_hb_pipe_prepare_exit_status(EBADF) == 2);
+    assert(capture_hb_pipe_prepare_exit_status(EINVAL) == 2);
+    assert(capture_hb_pipe_prepare_exit_status(EIO) == 1);
+    assert(capture_hb_pipe_prepare_exit_status(EPERM) == 1);
+    assert(capture_hb_pipe_prepare_exit_status(ENOMEM) == 1);
+    /* the real cases */
+    assert(pipe(p) == 0);
+    assert(capture_hb_pipe_prepare_exit_status(
+               capture_hb_pipe_prepare_fd(p[0])) == 2);   /* read-only */
+    assert(capture_hb_pipe_prepare_exit_status(
+               capture_hb_pipe_prepare_fd(p[1])) == 0);
+    assert(close(p[0]) == 0 && close(p[1]) == 0);
+    assert(capture_hb_pipe_prepare_exit_status(
+               capture_hb_pipe_prepare_fd(p[1])) == 2);   /* not open */
 }
 
 /* test_real_pipe: prepare_fd sets O_NONBLOCK; a full pipe gives EAGAIN
@@ -350,15 +431,15 @@ static void test_real_pipe(void)
         assert(capture_hb_pipe_emit_heartbeat(&hb, &h) == 0);
         assert(++sent < 1000000);
     }
-    assert(strstr(log_text(log), "event=heartbeat_pipe_full tick=5 ") !=
-           NULL);
+    assert(strstr(log_text(log), "event=heartbeat_pipe_full tick=5 "
+                                 "mono_ns=3000000000 fd=") != NULL);
 
     /* The supervisor is gone: EPIPE (SIGPIPE is ignored, as in
      * plant-capture). */
     assert(close(p[0]) == 0);
     assert(capture_hb_pipe_emit_heartbeat(&hb, &h) == EPIPE);
-    assert(strstr(log_text(log), "event=heartbeat_pipe_failed tick=5 ") !=
-           NULL);
+    assert(strstr(log_text(log), "event=heartbeat_pipe_failed tick=5 "
+                                 "mono_ns=3000000000 fd=") != NULL);
     assert(close(p[1]) == 0);
     assert(capture_hb_pipe_prepare_fd(p[1]) == EBADF);     /* closed */
     assert(fclose(log) == 0);
@@ -379,6 +460,8 @@ int main(void)
     test_inner_failure();
     test_clock_failure();
     test_write_errors();
+    test_pipe_event_clock_failure();
+    test_prepare_exit_status();
     test_real_pipe();
     puts("SIMULATED capture heartbeat sender tests passed (hand-built "
          "heartbeats, fake clock, scripted writes and a real pipe; no "

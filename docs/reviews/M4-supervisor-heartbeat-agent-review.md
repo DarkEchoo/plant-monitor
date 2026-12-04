@@ -161,3 +161,73 @@ See the PROMPTLOG episode for the final command results. In brief:
 tests, the mutation run, `systemd-analyze verify`, and a SIMULATED
 `systemd --user` test generated from the unit file. No Pi, live-sensor or
 soak result is claimed.
+## Round 3: Michael's review of #33, and an audit for restart loops and repeated logging
+
+**Michael's review** (CHANGES_REQUESTED on #33, 2026-12-03 23:03 UTC) asked for two fixes. Both are done:
+1. **An invalid `--heartbeat-fd` exits 2,** a configuration error that `plant-supervisor` never restarts. Before, it exited 1. The new `capture_hb_pipe_prepare_exit_status` (`src/capture_hb_pipe.c`) maps EBADF (not open) and EINVAL (not open for writing) to 2, and any other failed `fcntl` on a valid descriptor to 1. `src/capture_main.c` uses it. Heartbeat pipe failures while running (EPIPE, other errors, a short write) still end the run with exit 1, which is retried with backoff.
+2. **`heartbeat_pipe_full` and `heartbeat_pipe_failed` carry `mono_ns`,** the monotonic time read for that heartbeat. If that read failed, the line says `mono_ns=none` and ends with `mono_errno=<e>`, as the capture log does (`print_ns` in `src/sensors/capture_log.c`). No time is invented. A successful read that returns a negative time counts as ERANGE.
+
+**Regression tests:**
+- `tests/test_capture_hb_pipe.c`:
+  - `test_write_errors` now requires `mono_ns=<n>` and no `mono_errno` on every pipe line;
+  - `test_pipe_event_clock_failure` checks both events with a failed clock read: `mono_ns=none`, a trailing `mono_errno=22`, and the fake clock's time absent;
+  - `test_prepare_exit_status` checks the mapping and the real closed and read-only descriptors;
+  - `test_real_pipe` requires `mono_ns`.
+- `tests/test_supervisor_linux.c` `test_capture_hb_exit_codes` runs the real `plant-capture` main (`test-capture-sim`, fake I2C, SIMULATED):
+  - a closed fd 9 → exit 2;
+  - the read end of a pipe → exit 2;
+  - a pipe with no reader → exit 1, with `heartbeat_pipe_failed ... mono_ns=<n> ... errno=32`.
+
+### Audit findings
+| # | Area | Finding | Handling |
+|---|---|---|---|
+| A1 | Malformed-heartbeat floods | **Bug in #33, fixed.** `read_heartbeat` (`src/supervisor/supervisor_linux.c`) read until EAGAIN, and stop signals are unblocked only inside `pselect`. A child, or a descendant holding the inherited write end, that writes faster than the supervisor reads could keep the loop away from its stop, deadline and reap checks. **Reproduced on the desktop:** with `plant-supervisor` slowed by Valgrind and a fake child flooding malformed messages (`beat light magic,loop`), SIGTERM was ignored for over 61 s, and no `child_hung` or periodic heartbeat line was logged. On the Pi, systemd would SIGKILL it after `TimeoutStopSec=45s`. | Reads are now capped: 16 reads (4 KiB, 256 messages) per pass for a running child; the rest is read on the next pass. Draining an ended child's pipe stops after 1024 reads (more than a full 64 KiB pipe), and `heartbeat_drain_capped` is logged. `read` is now part of the `supervisor_sys` seam. `test_hb_read_flood` uses a pipe that never runs dry, so without the cap the test fails on any machine. |
+| A2 | Suppressed malformed messages | Messages after the first 10 per run were counted, but the count was logged only in `child_hung`. | Kept the 10-line cap, and added summaries: a `:hb` child's `child_exit` ends with `hb_valid`, `hb_malformed` and `hb_partial` for that run, and the periodic heartbeat line (every 10 s) carries `hb_malformed` for all runs. Tested in `test_hb_read_flood`. |
+| A3 | Configuration vs runtime exit codes | `plant-capture`, `plant-hub` and `plant-supervisor` exit 2 only for usage or configuration errors found before running. `capture_run`'s `CAPTURE_EXIT_USAGE` (exit 2) comes only from its up-front config, env and sink checks. Runtime failures exit 1. Under the supervisor, the child's heartbeat fd is always a valid pipe, so the new exit 2 can only come from a hand-made command or a supervisor bug. | No change beyond fix 1. |
+| A4 | Supervisor and systemd restarts | The supervisor exits 1 only for setup failures (run folder, `lock_busy`), fatal clock, `waitpid` or `pselect` errors, or a stop after log-write failures. `Restart=on-failure` with `RestartSec=10s` retries those indefinitely, and `RestartPreventExitStatus=2` stops only for usage errors. When every child has given up, the supervisor keeps running and logging its heartbeat; it does not exit, so there is no systemd restart loop. A second, hand-started supervisor on the same run folder would make the service log `lock_busy` every 10 s until it exits; the unit README says to run one instance only. | No change. Recorded. |
+| A5 | Sensor-degraded behaviour | A capture whose sensor fails stays running, DEGRADED, with its own backoff capped at 8 periods, so there is no restart loop. The supervisor logs `child_state` only when the state changes. While the hub is down, the capture socket sink (#26) logs one `hub_drop` line per sample, bounded by the sampling rate, with counters on `hub_counts`. | No change. |
+| A6 | Refused-storage retries | The agreed policy is kept: the hub exits 1, and the supervisor retries indefinitely with backoff up to 60 s. `child_degraded` is logged once. At the cap, each retry writes about 3 supervisor lines plus the hub's own refusal lines, about once a minute. | No change. See proposal P2. |
+| A7 | Repeated pipe and log failures | `heartbeat_pipe_full` is logged for each skipped heartbeat, at most one per tick (10 s in production; 100 ms is the minimum tick), with the `skipped_full` count. It happens only while the supervisor is not reading. `heartbeat_pipe_failed` ends the run. The supervisor writes a log-write failure to stderr once and keeps a count. `heartbeat_read_failed` closes the pipe, so it is logged once per run. | No change. See proposal P1. |
+| A8 | Shutdown races | A stop during a hang wins (`test_hb_stop_while_hung`). Stop signals are only taken in `pselect`, which A1 now guarantees is reached. | Covered by A1 and the existing tests. |
+
+### Proposals, not done (policy or log retention, for Michael)
+- **P1, a supervisor watchdog:** nothing restarts a supervisor that is alive but stuck. systemd `WatchdogSec=` with `sd_notify` from the supervisor loop would cover it. That is a new dependency or protocol, so it is a policy change.
+- **P2, log retention:** the child logs and `supervisor.log` are append-only and never rotated (as #28 needs for the soak). After the soak, a rotation or size policy that keeps the raw soak evidence would bound disk use during long refused-storage or degraded periods. Not changed; the raw soak evidence must be preserved.
+- **P3, rate-limit `heartbeat_pipe_full` and `hub_drop`:** for example, the first N lines, then one summary line per minute with counts. Optional; production rates are low.
+
+### Round 3 fresh-context agent review (of the fixes above)
+**Reviewer:** a new fresh-context subagent, under the same safety rules, working in its own copy taken before its findings were fixed.
+
+**Verdict: no blockers.** In its copy, `make`, `make test`, `make asan` and `make memcheck` passed. Each new test failed when its fix was reverted:
+- removing the read cap fails `test_hb_read_flood`;
+- putting back `return 1` fails `test_capture_hb_exit_codes`.
+
+Four parallel Valgrind runs of `test_hb_read_flood` passed.
+
+| # | Finding | Handling |
+|---|---|---|
+| R3-S1 | If the read cap regressed, `test_hb_read_flood` would fail but leave its supervisor spinning at 100% CPU. The starved loop never acts on its parent-death SIGTERM. The reviewer found two such processes: one from its own run, which it killed, and one left by the author's mutation run (the author's cleanup matched a full path, but the process was started as `./build/...`). | **Fixed.** `flood_read` exits once the test process is gone. Re-running the mutation with the cap removed: the test fails at the same assertion and leaves no process. The author's leftover was killed. |
+| R3-N1 | Stale comment: "read c's pipe until it is empty". | **Fixed.** |
+| R3-N2 | The 1024-read drain assumed a 64 KiB pipe, but a child can enlarge its pipe, so the note "still being written" could be wrong. | **Fixed:** the comment and the note now say "data still left after the child ended". |
+| R3-N3 | `char hb[96]` was one byte short of the theoretical maximum (truncated safely by `snprintf`). | **Fixed:** 128. |
+| R3-N4 | The `now_ns < 0` → ERANGE branch cannot be reached, because `capture_read_clock_ns` already returns ERANGE for a negative time. | **Kept** as a defence. **Not covered by a test.** |
+| R3-N5 | The emergency path (`emergency_group`) logs `child_exit` without the final drain, so its `hb_*` counts can miss bytes still in the pipe. | **Kept:** emergency path only, and the descriptor is still closed. Recorded here. |
+
+The reviewer found no runtime path that now exits 2, no configuration path that still exits 1, and no weakened assertion. The old patterns were only made stricter.
+
+**Mutation testing of these fixes** (desktop, scratch copy). **8/8 caught:**
+- both read caps removed;
+- the exit-status mapping forced to 1, both in the unit test and through the real `plant-capture` main;
+- `mono_ns` dropped;
+- a time invented on a clock failure;
+- `mono_errno` dropped;
+- the `child_exit` summary zeroed.
+
+### Results after round 3 (desktop, x86-64, SIMULATED; no Pi, no sensors)
+- `make clean`, then `make`, `make test`, `nohup make test`, `make asan` and `make memcheck`: all exited 0.
+  - 28 test programs passed, plainly and under `nohup`.
+  - No sanitizer reports.
+  - 103 of 103 Valgrind summaries were clean.
+  - One known skip: `test_start_retry` under Valgrind (ETXTBSY; Valgrind cannot continue after a failed `execve`).
+- `test_supervisor_linux` repeats: 5/5 normal, 3/3 ASan.
+- **Pi validation is Michael's:** the real `plant-capture` binary with sensors, the hub under the supervisor, and the service. Nothing here was run on the Pi.

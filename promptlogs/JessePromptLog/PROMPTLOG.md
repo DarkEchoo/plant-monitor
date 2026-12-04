@@ -262,3 +262,11 @@ bug that you caught.
   - **Heartbeat deadline fix:** `test_hb_kill` aborted once under Valgrind. The SIGKILL timeout runs from the detection time, but the test measured from the `child_hung` line's later write time. `child_hung` now logs `detected_mono_ns` and `kill_due_mono_ns`, and the test checks against them exactly.
   - **Test-environment fix, separate:** a check run started under `nohup` failed `test_sighup`, because P inherited SIGHUP as ignored, which the supervisor keeps by design. The tests now give P a controlled signal state (`p_signal_start`), and the SIGHUP test is split into a stop case (SIG_DFL) and an inherited-ignore case (SIG_IGN). Production code is unchanged, and nothing is skipped.
   - Details and results: `docs/reviews/M4-supervisor-heartbeat-agent-review.md`.
+- **Michael's review of #33 and the restart/logging audit (2026-12-03, after #32 merged as `9b3065c`):**
+  - **Prompt (summarized):** fix Michael's two review points (an invalid `--heartbeat-fd` exits 2; `mono_ns` on the heartbeat pipe log lines, never invented), add regression tests, audit for restart loops and repeated logging, retarget #33 to `main`, run the checks and a fresh-context review, then commit, push, update #33 and reply.
+  - **Done:** #33 retargeted to `main` (no conflicts: `main` only gained #32's merge commit); both of Michael's fixes, with unit and process-level tests.
+  - **Audit bug, fixed:** the supervisor read heartbeat pipes until empty, so a writer faster than the supervisor could starve its stop and deadline checks. Reproduced with a Valgrind-slowed supervisor (SIGTERM ignored for over 61 s). Reads are now capped per pass, with a deterministic test using a never-dry fake `read`.
+  - **Counters:** malformed-message counts are now summarised in `child_exit` and the periodic heartbeat line.
+  - **Proposed only:** a watchdog, log retention, rate limits (P1–P3).
+  - **Mistakes during the work, both corrected:** my mutation cleanup missed a leftover process (the reviewer found it); a too-broad `pgrep -f` matched and killed my own shell once.
+  - Details: `docs/reviews/M4-supervisor-heartbeat-agent-review.md`, round 3.
