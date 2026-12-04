@@ -11,8 +11,8 @@
  * STATUS: AGREED contract v1: proposed by Jesse and agreed by Michael on
  * PR #32 on 2026-12-03 (issue comment 7391333085), keeping the 60 s and
  * 30 s deadlines. plant-supervisor reads it, and plant-capture sends it
- * with --heartbeat-fd (capture_hb_pipe.h). plant-hub does not send it
- * yet; Michael writes the hub side.
+ * with --heartbeat-fd (capture_hb_pipe.h), and so does plant-hub
+ * (hub/hub_linux.h, #34).
  *
  * One message is 16 bytes, little-endian, sent with one write() (below
  * PIPE_BUF, so it is never interleaved or split by the kernel):

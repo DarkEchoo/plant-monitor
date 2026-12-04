@@ -104,8 +104,7 @@ typedef enum {
  * but never restarts it automatically. Storage recovery (#27) is merged:
  * a restarted plant-hub reopens its own log, and refuses a damaged one
  * (exit 1, file untouched), which is then retried with backoff (agreed on
- * #32). Run the hub as "hub:last:once" until a hub restart under the
- * supervisor has been checked on the Pi; drop ":once" before the soak.
+ * #32). The systemd unit runs the hub as "hub:last:hb=hub" (no ":once").
  * ":hb=ROLE" (light, soil or hub) gives the child a heartbeat pipe on fd
  * 3 and appends "--heartbeat-fd 3" to its arguments, so with it a child
  * may have at most SUPERVISOR_MAX_ARGS - 2 arguments of its own. Each

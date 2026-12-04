@@ -4,17 +4,30 @@
 capture processes and the hub start again after a reboot. It also restarts
 the supervisor itself if it crashes, is killed or exits with a failure.
 
-**Status:** the setup was agreed by Michael on PR #32 (2026-12-03). It has
-been checked on Jesse's Ubuntu desktop only
-(see "Desktop evidence" below). It is **not installed or tested on the Pi**.
-Michael installs and enables it on the Pi, which needs sudo.
+**Status:** the setup was agreed by Michael on PR #32 (2026-12-03). This
+is the configuration for the 48-hour soak: every child is started with
+`:hb`, and the hub is restarted like the captures (no `:once`). The
+service was run on Jesse's Ubuntu desktop with fake children (see
+"Desktop evidence" below). On the Pi (systemd 257, Debian 13), only
+`systemd-analyze verify` has been run on a copy of the unit: no
+messages (`docs/reviews/M4-systemd-soak-pi-results.md`). It is **not installed or
+tested on the Pi**. Michael installs and enables it on the Pi, which
+needs sudo.
 
 ## Before installing
 
-- #32 and this PR (#33) must be merged and built on the Pi (#27 → #28 →
-  #29 → #31 are already on `main`). #27's recovery is what lets the hub
-  start again on its existing log after a reboot.
-- The repository must be at `/home/<user>/plant-monitor`, built with `make`.
+- `main` must include #33 (capture heartbeats, supervisor) and #34 (hub
+  heartbeats), built on the Pi. Storage recovery (#27) is what lets the
+  hub start again on its existing log after a restart or a reboot.
+- The repository must be at `/home/<user>/plant-monitor`, on the merged
+  `main`, built with `make`. Check that the programs the unit runs exist,
+  because `systemd-analyze verify` cannot: `ExecStart=` runs `/bin/sh`,
+  so verify checks only that.
+
+  ```sh
+  ls -l ~/plant-monitor/build/plant-supervisor ~/plant-monitor/build/plant-hub \
+        ~/plant-monitor/build/plant-capture ~/plant-monitor/build/plant-soak-recorder
+  ```
 - `<user>` must be in the `i2c` group (`groups <user>`), so the captures can
   open `/dev/i2c-1` without root.
 - Wiring, `i2cdetect` and the hardware acceptance checks must already pass
@@ -24,10 +37,15 @@ Michael installs and enables it on the Pi, which needs sudo.
 
 ```
 plant-supervisor --run-dir /var/lib/plant-monitor/run
-  -- hub:last:once  plant-hub --data-dir /var/lib/plant-monitor/data
-  -- light  plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
-  -- soil   plant-capture --sensor soil  --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
+  -- hub:last:hb=hub  plant-hub --data-dir /var/lib/plant-monitor/data
+  -- light:hb=light   plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
+  -- soil:hb=soil     plant-capture --sensor soil  --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
 ```
+
+Each `:hb=ROLE` child also gets `--heartbeat-fd 3` from the supervisor,
+so the running processes show that extra argument (`ps -ef`). The soak
+recorder finds them by program name and `--sensor`, so this does not
+affect it.
 
 - **Start order: the hub is listed first.** The supervisor starts its
   children in the order given, so the hub is started before the
@@ -38,10 +56,18 @@ plant-supervisor --run-dir /var/lib/plant-monitor/run
     (`hub_drop reason=connect_failed`). There is no queue, by design.
   - Integration testing on the desktop with the captures listed first
     dropped each capture's first reading on every start.
-  - Keep this order when editing the unit, e.g. for Pi test 5.
+  - Keep this order whenever the unit is edited.
 
 - `/var/lib/plant-monitor/{run,data}` are created by systemd, owned by
   `<user>`, mode 0700. The Pi's `/tmp` is RAM, so nothing is kept there.
+  The two folders are kept apart, and nothing is in both:
+  - `run/`: the supervisor's `supervisor.lock`, `supervisor.state` and
+    `supervisor.log`, and each child's text log (`hub.log`, `light.log`,
+    `soil.log`).
+  - `data/`: only the hub's: its storage log files (`*.log`),
+    `hub.lock` and `hub.sock`. The hub refuses a folder holding logs of
+    the other mode, so SIMULATED runs must use their own folders, never
+    these.
 - The supervisor's log is `/var/lib/plant-monitor/run/supervisor.log`, and
   each child's log is `/var/lib/plant-monitor/run/<name>.log`. A small
   `sh -c` opens the supervisor's log as `<user>` (after systemd has made
@@ -49,15 +75,27 @@ plant-supervisor --run-dir /var/lib/plant-monitor/run
   process. Only an error from `sh` itself goes to the journal.
 - Run **one instance** only: the paths are fixed, so a second instance
   would loop on `lock_busy`.
-- **`hub:last:once` stays** until hub recovery under the supervisor is
-  verified on the Pi (Pi test 2). Michael wants it removed before the
-  soak; Pi test 5 below removes it.
-- **No `:hb` yet.** Contract v1 (`include/ipc/heartbeat.h`) is agreed.
-  `plant-capture` sends heartbeats with `--heartbeat-fd`, tested on the
-  desktop only. The hub does not send them yet (Michael's part). Add
-  `:hb=light` and `:hb=soil` to the captures after Pi test 3, and
-  `:hb=hub` only once the hub sends heartbeats. Until then a stuck child
-  is not detected.
+- **Heartbeats (contract v1, `include/ipc/heartbeat.h`).** Every child
+  sends one every 10 s. A child with no valid heartbeat within 60 s of
+  its start, or within 30 s of the last one, is logged `child_hung`,
+  stopped (SIGTERM, then SIGKILL after 15 s, or 10 s for the hub) and
+  restarted with backoff. A capture whose sensor fails reports
+  `DEGRADED` and is **not** restarted; it retries the sensor itself.
+- **The hub is restarted like the captures** (no `:once`, as Michael
+  asked). A restarted hub recovers its log, and numbering continues. A
+  hub that refuses a damaged log exits 1, leaving the file unchanged.
+  It is retried with backoff (up to 60 s apart) and, after 3 failures
+  in a row, logged `child_degraded` (the agreed refused-log policy).
+  Nothing is stored until a person deals with that log, so check
+  `supervisor.log` for `child_degraded name=hub` during the soak.
+- **Known risks during the soak:**
+  - The hub's first heartbeat comes only after recovery and the START
+    sync. These must take less than 60 s at every start, including
+    after a reboot with a large log. This has not been measured on the
+    Pi yet. `heartbeat_first … after_ns=` in `supervisor.log` shows it.
+  - A slow `fdatasync` on the microSD card can get a healthy hub killed
+    ("Hub heartbeats and a slow disk" in `docs/design.md`). Check the
+    soak's `store_sync` lines for it.
 
 ## Why these settings
 
@@ -114,18 +152,20 @@ label every result LIVE (real sensors) or SIMULATED.
 1. **Build:** after all merges, `make`, `make test`, `make asan` and
    `make memcheck` pass on the Pi. (The tests set their own signal state,
    so they also pass under `nohup`; see the agent review.)
-2. **Supervisor with the real programs** (by hand, before the service):
+2. **Supervisor with the real programs** (by hand, before the service,
+   with the same child arguments as the unit but test `--run-dir` and
+   `--data-dir` folders under `~`, never `/var/lib/plant-monitor`):
    - SIGKILL each capture once: each restarts with backoff;
-   - with `:once` removed for this test only, SIGKILL the hub once: it
-     restarts, recovers its log, and numbering continues;
+   - SIGKILL the hub once: it restarts, recovers its log, and numbering
+     continues;
    - `child_start` shows the hub first (the order given), and the
      captures' first readings are stored, or any dropped one is logged as
      `hub_drop reason=connect_failed` (started first is not ready first);
    - SIGTERM the supervisor: the captures stop first, then the hub, exit 0;
    - `storage-dump` and the soak report agree with what happened.
-3. **Heartbeats** (by hand, with `:hb=light` and `:hb=soil` on the
-   captures; then `:hb=hub` once the hub sends heartbeats):
-   - with both sensors connected: each capture's `heartbeat_first` within
+3. **Heartbeats** (by hand, in the same test folders; every child has
+   `:hb`, as in the unit):
+   - with both sensors connected: each child's `heartbeat_first` within
      60 s, then no `child_hung` for at least 10 minutes;
    - `kill -STOP` one capture: `child_hung` within about 30 s, then
      `child_kill reason=hung`, `end=hung`, a restart, and a new
@@ -133,8 +173,11 @@ label every result LIVE (real sensors) or SIMULATED.
    - unplug the soil sensor with the Pi powered off, then start: soil
      capture logs `child_state state=DEGRADED` and is **not** restarted;
      reconnect it with the Pi off, and it returns to OK;
-   - later, the same `kill -STOP` check for the hub.
-4. **The service:**
+   - the same `kill -STOP` check for the hub: `child_hung name=hub`, a
+     SIGKILL after 10 s, a restart that recovers the log, and a new
+     `heartbeat_first`. The captures' readings sent while the hub was
+     stopped are dropped and logged (`hub_drop`), not stored.
+4. **The service** (as installed, unchanged):
    - `systemd-analyze verify` is clean; install and enable;
    - on a fresh install (no `/var/lib/plant-monitor` yet), the first start
      works and `ls -l /var/lib/plant-monitor/run` shows `supervisor.log`
@@ -143,15 +186,125 @@ label every result LIVE (real sensors) or SIMULATED.
      `previous_run state=unclean`, and no old child left running
      (`ps -ef | grep plant-`). Check `hub.log` for how the old hub ended
      (a clean stop, or killed) and run `storage-dump` on the log;
-   - `sudo reboot`: everything starts again, and the hub's recovery line
-     says the log was reopened (not refused);
+   - `sudo reboot`: everything starts again, the hub's recovery line
+     says the log was reopened (not refused), and every child's
+     `heartbeat_first` arrives within 60 s (record the hub's `after_ns=`);
    - `sudo systemctl stop`: ordered stop, unit `inactive`, not `failed`;
    - pull the network cable or disable Wi-Fi: monitoring continues.
-5. **Then the soak:** once 2–4 pass, change the unit's hub to
-   `hub:last` (no `:once`, as Michael asked), add the `:hb=` roles
-   that passed test 3, and `daemon-reload`. The refused-log policy
-   (retried with backoff, logged as degraded) is agreed. Start the
-   service first, then the recorder with `--expect-supervisor`.
+5. **Then the soak:** once 1–4 pass and are recorded, keep the test
+   run's folders as evidence and start fresh ("Keeping old evidence
+   before a fresh run", then "48-hour soak" below). The unit needs no
+   more edits.
+
+## Keeping old evidence before a fresh run
+
+Every earlier run (Pi tests, a failed soak attempt) is evidence. Never
+delete it, edit it, or start a hub on it: a hub's recovery can
+`ftruncate` a torn record at the end of a storage log. Before a fresh
+run, move the old folders aside unchanged, with a checksum list made
+first and checked after. Do this on the Pi:
+
+1. **Stop everything that writes.** Stop a running recorder first with
+   `kill -TERM <recorder pid>`, so it ends its log cleanly. Then:
+
+   ```sh
+   sudo systemctl disable --now plant-monitor@$USER.service
+   systemctl is-active plant-monitor@$USER.service   # must print inactive
+   pgrep -a plant-                                   # must print nothing
+   ```
+
+   `disable` keeps a reboot from starting it again (and recreating the
+   folders) before the fresh run. Do not go on while anything is still
+   running.
+2. **Make a checksum list** of every file, outside the folder. Write
+   `STAMP` down: steps 3 and 4 need the same value, and a new SSH
+   session must set it again (`STAMP=<the value>`) before going on.
+
+   ```sh
+   STAMP=$(date +%Y%m%d-%H%M%S); echo "STAMP=$STAMP"
+   mkdir -p ~/plant-monitor-evidence
+   cd /var/lib/plant-monitor &&
+       find . -type f -exec sha256sum {} + \
+           > ~/plant-monitor-evidence/manifest-$STAMP.txt
+   wc -l ~/plant-monitor-evidence/manifest-$STAMP.txt
+   ```
+
+   `hub.sock` is a socket, not a file, so it is not listed.
+3. **Move the folder aside.** This is a rename on the same filesystem, so
+   no file is copied or rewritten. Never move it into `/tmp`, which is
+   RAM on the Pi:
+
+   ```sh
+   cd ~
+   test -n "$STAMP" && test ! -e /var/lib/plant-monitor.before-$STAMP &&
+       sudo mv /var/lib/plant-monitor /var/lib/plant-monitor.before-$STAMP
+   ```
+
+4. **Check that nothing changed.** This must print nothing and exit 0:
+
+   ```sh
+   cd /var/lib/plant-monitor.before-$STAMP &&
+       sha256sum -c --quiet ~/plant-monitor-evidence/manifest-$STAMP.txt
+   echo "exit=$?"
+   ```
+
+5. **Write down** `STAMP`, the moved folder's name and the manifest's
+   name in `docs/hardware-acceptance.md`, with what that run was.
+   Recorder folders (`--out-dir`) need no move: each run makes a new one,
+   and the recorder refuses one that exists.
+
+After this, the next start of the service (`sudo systemctl enable --now`,
+soak step 4) makes new, empty `run/` and `data/` folders
+(`StateDirectory=`). Read old evidence only with tools
+that do not write to it: `storage-dump`, `plant-soak-report`, `less`,
+`grep`. Never point `plant-hub --data-dir` at a moved folder.
+
+## 48-hour soak
+
+1. Pi tests 1–4 pass and are recorded. Old runs are moved aside
+   ("Keeping old evidence before a fresh run"), so `/var/lib/plant-monitor`
+   does not exist.
+2. Check free space on the SD card (`df -h /var/lib ~`), and write down
+   the `git rev-parse HEAD` of `~/plant-monitor`.
+3. **Do not rebuild `~/plant-monitor` during the soak.** `make` or
+   `make clean` there would replace or remove the programs the unit
+   restarts. Avoid heavy work on the Pi during the soak (`make test`,
+   `make asan`, `make memcheck`): its CPU and SD-card load can slow the
+   hub's `fdatasync` and look like a hub hang. If a check must run, do it
+   in a new `mktemp -d ~/plant-monitor-check.<name>-XXXXXX` folder and
+   write down when it started and ended.
+4. Enable and start the service, then check that every child's
+   `heartbeat_first` is in the log:
+
+   ```sh
+   sudo systemctl enable --now plant-monitor@$USER.service
+   sleep 70
+   grep -E 'child_start|heartbeat_first' /var/lib/plant-monitor/run/supervisor.log
+   ```
+
+5. Start the recorder, in a new folder under `~` (not `/tmp`), so that it
+   keeps running after SSH disconnects:
+
+   ```sh
+   OUT=~/soak-$(date +%Y%m%d-%H%M%S)
+   nohup ~/plant-monitor/build/plant-soak-recorder --out-dir "$OUT" \
+       --expect-supervisor \
+       --hub-log /var/lib/plant-monitor/run/hub.log \
+       --light-log /var/lib/plant-monitor/run/light.log \
+       --soil-log /var/lib/plant-monitor/run/soil.log \
+       >"$OUT.stdout" 2>&1 </dev/null &
+   echo "recorder pid $!"
+   ```
+
+   The recorder is not part of the service. If the Pi reboots during the
+   soak, the service starts again, but the recorder must be started by
+   hand, in a **new** `--out-dir`. Record the time of the gap.
+6. After 48 hours, stop the recorder (`kill -TERM <pid>`) before the
+   service, so the recorder sees the service up to the end. Then make the
+   report from the recorder log, the three text logs and the storage
+   files in `data/`, in sequence order (`plant-soak-report --help`). Keep
+   the folders as they are: move them aside as above only before the
+   next run.
 
 ## Heartbeat evidence so far (by kind)
 
@@ -161,7 +314,8 @@ label every result LIVE (real sensors) or SIMULATED.
 | Capture sender unit tests (SIMULATED) | `test_capture_hb_pipe`: the sender with scripted writes (EINTR, EAGAIN, EPIPE, EIO, a short write) and a real pipe (full, then closed). `test_capture_args`: `--heartbeat-fd`. | Desktop: pass |
 | Real capture code, fake I2C (SIMULATED) | `test_capture` `test_heartbeat_pipe`: the real `capture_run` with scripted I2C, the sender and a real pipe, decoded by the supervisor's reader. `test_supervisor_linux` `test_hb_capture_sim`: the real `plant-capture` main, built with a fake device that always fails (`test-capture-sim`, no `i2c_linux.c`), under the supervisor with `:hb=soil`: valid first heartbeat, DEGRADED without a restart, then `SIGSTOP` → hung → SIGKILL → restarted. | Desktop: pass |
 | Real `plant-capture` binary and sensors | Pi test 3. Not possible on the desktop, because it would open `/dev/i2c-N`. | **Pending (Pi)** |
-| Hub sender | Michael's part. Not written yet. | **Pending** |
+| Hub sender (SIMULATED) | #34: `test_hub_linux` and the hub tests, plus a 75 s run of `plant-hub --simulated` under the supervisor as `hub:last:once:hb=hub`: first heartbeat after 13.5 ms, 8 valid, no hang, clean stop (`docs/reviews/M4-hub-heartbeat-pi-results.md`). | Pi: pass |
+| Hub under the supervisor without `:once`, real sensors | Pi tests 2–4. | **Pending (Pi)** |
 
 ## Desktop evidence (SIMULATED, Ubuntu desktop, systemd 259, 2026-12-03)
 
