@@ -12,16 +12,21 @@ input and `simulated_records=0` in storage. Run by Michael (sudo steps,
 recorder and service stop, report) and Claude Code (checks and the fault
 injection, over SSH).
 
-**Result: passed.** The service and recorder ran for about 50 hours with
-no reboot, no systemd restart, no hang and no lost reading. The official
-48-hour window (2026-12-04 17:33:59 to 2026-12-06 17:33:59 CST) had **no fault and no restart of
-any process**. One fault was then injected **after the 48-hour window but
-while the soak was still running** (`kill -9` of the light capture at
-18:15:02); the supervisor detected it, restarted the capture after 1 s,
-and the light sensor recorded normally until the recorder stopped
-(1 h 34 min later) and the service stopped (1 h 36 min later). The
-final report has exactly **two findings, both expected results of that
-fault**.
+**Result: measured outcomes (no pass/fail verdict).** We had not set
+numerical pass/fail limits before the run, so this file reports the
+measured results only. (`docs/design.md` says the team sets those limits
+before the 48-hour test; its `TODO(team)` for numerical targets is still
+open.) The service and recorder ran for about 50 hours with no reboot, no
+systemd restart, no hang and no lost reading. In the official 48-hour
+window (2026-12-04 17:33:59 to 2026-12-06 17:33:59 CST) there were
+**0 lost readings, 0 gaps and 0 restarts of any process**, and no fault.
+One fault was then injected **after the first 48 hours, during the same
+continuous run** (`kill -9` of the light capture at 18:15:02); the
+supervisor detected it, restarted the capture after 1 s, and the light
+sensor recorded normally until the recorder stopped (1 h 34 min later)
+and the service stopped (1 h 36 min later). The final report, which
+covers the whole 50-hour run, has 0 lost readings and exactly **two
+findings, both expected results of that fault**.
 
 ## Times
 
@@ -89,7 +94,7 @@ From the restart to the stop (check at 19:48, plus the report):
   supervisor's status line read `running=3 restarts=1 degraded=0
   hangs=0` in all 577 status lines after the restart. The recorder saw
   `role=light pid=8519 restarts=1` in all 95 of its later samples.
-- 560 light readings by 19:48 (577 heartbeats by the stop), all
+- 560 light readings by 19:48 (577 readings by the stop), all
   `valid=1 i2c=OK`, at most 10.00 s apart. Soil, untouched: 94 readings,
   all valid, 60.00 s apart.
 - The hub accepted every reading (654 in that period, 0 dropped).
@@ -185,7 +190,9 @@ mapped to `var-lib-plant-monitor/` and `/home/plantmonitor/` to `home/`,
 `shasum -a 256 -c` passed for all 10 manifest entries. `hub.lock` and
 the stderr (both empty, `e3b0c442…b855`), the note and the manifest
 were compared with the Pi by hash instead. The Pi originals are
-unchanged.
+unchanged. Until the archive below is made and its decision settled,
+any claim here beyond the report and the note rests on these raw files,
+which are only on the Pi and Michael's Mac.
 
 ### Plan for the raw logs in the final submission
 
@@ -217,9 +224,21 @@ unchanged.
 - The soil-unplugged DEGRADED check, reboot timing with a large log and
   Wi-Fi-off check are separate tests (`deploy/systemd/README.md`), not
   part of this soak.
-- Only one fault type was injected (a capture SIGKILL), after the window.
-  Hub and supervisor crashes were tested in Pi tests 2 to 4
+- Only one fault type was injected (a capture SIGKILL), after the first
+  48 hours. The 48-hour window itself contains no fault, and the recovery
+  evidence covers the 1 h 34 min after that one SIGKILL. If the course
+  rubric expects a fault during the 48-hour window, this run does not
+  show that. Hub and supervisor crashes were tested in Pi tests 2 to 4
   (`M4-systemd-service-pi-results.md`), not in this soak.
 - `store_sync` lines carry no duration, so `fdatasync` stall times were
   not measured. No hub hang occurred, so no stall reached the 30 s
   heartbeat limit.
+- No numerical pass/fail limits were set before the run (see "Result").
+
+## Reviews
+
+- Fresh-context agent review: a short spot-check, not a full check of
+  every number. Its scope, findings and what we corrected are in
+  [`M4-48h-soak-agent-review.md`](M4-48h-soak-agent-review.md).
+- Partner review: Jesse's review and approval are needed before this
+  merges.
