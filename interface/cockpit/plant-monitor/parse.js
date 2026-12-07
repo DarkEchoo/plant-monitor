@@ -1,0 +1,242 @@
+/*
+ * parse.js: pure functions for the plant-monitor Cockpit page. No DOM and
+ * no cockpit API here, so every rule is unit-tested with `node --test`.
+ * The page is read-only; nothing here writes, spawns or signals.
+ */
+
+/* Freshness limits. A reading is stale when older than STALE_FACTOR
+ * sample intervals; the snapshot itself is stale after SNAPSHOT_STALE_MS. */
+export const STALE_FACTOR = 2;
+export const SNAPSHOT_STALE_MS = 15000;
+export const LOG_VIEW_MAX = 1000;
+
+/* labelBadge: the data label of a snapshot or line, never guessed. */
+export function labelBadge(label) {
+    if (label === "LIVE" || label === "SIMULATED" || label === "MIXED")
+        return label;
+    return "UNKNOWN";
+}
+
+/* bootMatches: both IDs known and equal (ages are comparable only then). */
+export function bootMatches(snapshotBootId, logBootId) {
+    return typeof snapshotBootId === "string" && snapshotBootId.length > 0 &&
+        snapshotBootId === logBootId;
+}
+
+/* ageNs: now minus then on CLOCK_MONOTONIC, or null if not comparable. */
+export function ageNs(nowMonoNs, thenMonoNs) {
+    if (typeof nowMonoNs !== "number" || typeof thenMonoNs !== "number")
+        return null;
+    if (thenMonoNs > nowMonoNs)
+        return null;
+    return nowMonoNs - thenMonoNs;
+}
+
+/*
+ * readingFreshness: CURRENT, STALE or UNKNOWN for a capture's latest
+ * sample, with the reason. Age uses mono_ns only (the Pi's wall clock is
+ * untrusted without a network), and only within the same boot.
+ */
+export function readingFreshness(sample, nowMonoNs, intervalNs, bootOk) {
+    if (!sample)
+        return { state: "UNKNOWN", ageS: null, reason: "no reading" };
+    if (!bootOk)
+        return { state: "UNKNOWN", ageS: null, reason: "different or unknown boot" };
+    const age = ageNs(nowMonoNs, sample.mono_ns);
+    if (age === null)
+        return { state: "UNKNOWN", ageS: null, reason: "no usable time" };
+    const ageS = age / 1e9;
+    if (typeof intervalNs !== "number" || intervalNs <= 0)
+        return { state: "UNKNOWN", ageS, reason: "unknown interval" };
+    if (age > STALE_FACTOR * intervalNs)
+        return { state: "STALE", ageS, reason: `older than ${STALE_FACTOR}× ${intervalNs / 1e9} s` };
+    return { state: "CURRENT", ageS, reason: "" };
+}
+
+/*
+ * storageStage: how far the hub's latest accepted reading for a sensor
+ * got. "accepted" means it arrived through the socket and was parsed;
+ * "stored" means a later store_sync (after fdatasync) covers its sequence.
+ */
+export function storageStage(accepted, storeSync) {
+    if (!accepted || typeof accepted.sequence !== "number")
+        return "none";
+    if (storeSync && typeof storeSync.last_sequence === "number" &&
+        accepted.sequence <= storeSync.last_sequence)
+        return "stored";
+    return "accepted";
+}
+
+/*
+ * sameReading: the hub's latest accepted record is the capture's latest
+ * sample (same source sequence, accepted at or after the sample's time).
+ */
+export function sameReading(sample, accepted) {
+    return !!sample && !!accepted &&
+        typeof sample.seq === "number" &&
+        sample.seq === accepted.source_sequence &&
+        typeof sample.mono_ns === "number" &&
+        typeof accepted.mono_ns === "number" &&
+        accepted.mono_ns >= sample.mono_ns;
+}
+
+/* formatReading: a value with its unit; millilux is also shown as lux. */
+export function formatReading(sample) {
+    if (!sample || typeof sample.value !== "number")
+        return "none";
+    if (sample.unit === "millilux")
+        return `${(sample.value / 1000).toFixed(3)} lux (${sample.value} millilux)`;
+    return `${sample.value} ${sample.unit || "(no unit)"}`;
+}
+
+/* formatAge: seconds as "12 s", "4 min 3 s", "2 h 5 min", "3 d 1 h". */
+export function formatAge(seconds) {
+    if (typeof seconds !== "number" || !isFinite(seconds) || seconds < 0)
+        return "unknown";
+    const s = Math.floor(seconds);
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+    return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+}
+
+/* formatBytes: bytes in binary units. */
+export function formatBytes(n) {
+    if (typeof n !== "number" || n < 0)
+        return "unknown";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let i = 0;
+    let v = n;
+    while (v >= 1024 && i < units.length - 1) {
+        v /= 1024;
+        i++;
+    }
+    return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+/*
+ * displayedFreshness: a reading's freshness as the page may show it. Ages
+ * are measured against the snapshot's own clock, so they stop growing when
+ * the exporter stops: unless the snapshot itself is CURRENT and was read
+ * without error, a reading is never shown as CURRENT.
+ */
+export function displayedFreshness(readingFresh, snapshotFresh, readError) {
+    if (snapshotFresh.state === "CURRENT" && !readError) return readingFresh;
+    if (readingFresh.state === "STALE")
+        return { state: "STALE", ageS: null, reason: `older than ${formatAge(readingFresh.ageS)} (exporter not updating)` };
+    return { state: "UNKNOWN", ageS: null, reason: "exporter not updating: reading age unknown" };
+}
+
+/* formatWallNs: a wall-clock time in ns as ISO text, or a note if invalid. */
+export function formatWallNs(wallNs) {
+    const ms = Number(wallNs) / 1e6;
+    if (!wallNs || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "no valid wall time";
+    return new Date(ms).toISOString();
+}
+
+/* snapshotFreshness: is the exporter still writing? (browser clock only) */
+export function snapshotFreshness(lastChangeMs, nowMs) {
+    if (typeof lastChangeMs !== "number")
+        return { state: "UNKNOWN", ageS: null };
+    const ageS = (nowMs - lastChangeMs) / 1000;
+    return { state: nowMs - lastChangeMs > SNAPSHOT_STALE_MS ? "STALE" : "CURRENT", ageS };
+}
+
+/*
+ * processRows: one row for the supervisor or a child, from the
+ * supervisor-log state. "Stopped" when the supervisor exited.
+ */
+export function processRows(supervisorState, logs, nowMonoNs) {
+    const sup = (supervisorState && supervisorState.supervisor) || {};
+    const children = (supervisorState && supervisorState.children) || {};
+    const rows = [{
+        name: "supervisor",
+        state: sup.state || "unknown",
+        pid: sup.pid ?? null,
+        restarts: null,
+        hangs: null,
+        degraded: null,
+        lastLineAgeS: logAgeS(logs, "supervisor", nowMonoNs),
+    }];
+    for (const name of ["hub", "light", "soil"]) {
+        const c = children[name] || {};
+        let state = c.state || "unknown";
+        if (sup.state === "exited" && state !== "exited")
+            state = "stopped";
+        rows.push({
+            name,
+            state,
+            pid: c.pid ?? null,
+            restarts: typeof c.starts === "number" ? Math.max(0, c.starts - 1) : null,
+            hangs: c.hangs ?? null,
+            degraded: c.degraded ?? null,
+            recovered: c.recovered ?? null,
+            lastExit: c.exit || null,
+            lastLineAgeS: logAgeS(logs, name, nowMonoNs),
+        });
+    }
+    return rows;
+}
+
+/* logAgeS: seconds since a log's last line with a mono_ns, or null. */
+export function logAgeS(logs, source, nowMonoNs) {
+    const log = logs && logs[source];
+    if (!log)
+        return null;
+    const age = ageNs(nowMonoNs, log.last_mono_ns);
+    return age === null ? null : age / 1e9;
+}
+
+/* lineEvent: the event= name of a log line, or "". */
+export function lineEvent(line) {
+    const m = / event=([A-Za-z0-9_]+)/.exec(line);
+    return m ? m[1] : null;
+}
+
+/*
+ * filterLines: recent lines from the chosen sources, optionally only one
+ * event name, newest last, at most `max` (bounded by LOG_VIEW_MAX).
+ */
+export function filterLines(logs, sources, eventName, max) {
+    const limit = Math.min(typeof max === "number" ? max : 200, LOG_VIEW_MAX);
+    const out = [];
+    for (const source of sources) {
+        const log = logs && logs[source];
+        if (!log || !Array.isArray(log.recent))
+            continue;
+        for (const line of log.recent) {
+            if (eventName && lineEvent(line) !== eventName)
+                continue;
+            const m = / mono_ns=(\d+)/.exec(line);
+            out.push({ source, line, mono: m ? Number(m[1]) : 0 });
+        }
+    }
+    out.sort((a, b) => a.mono - b.mono);
+    return out.slice(-limit);
+}
+
+/*
+ * unitObjectPath: the systemd D-Bus object path of a unit name
+ * (bytes other than [A-Za-z0-9] become _xx; so does a leading digit).
+ */
+export function unitObjectPath(unitName) {
+    let out = "";
+    const bytes = new TextEncoder().encode(unitName);
+    bytes.forEach((b, i) => {
+        const c = String.fromCharCode(b);
+        const alnum = /[A-Za-z0-9]/.test(c) && !(i === 0 && /[0-9]/.test(c));
+        out += alnum ? c : "_" + b.toString(16).padStart(2, "0");
+    });
+    return "/org/freedesktop/systemd1/unit/" + out;
+}
+
+/* timelineText: one fault/recovery event as short text. */
+export function timelineText(e) {
+    const f = e.fields || {};
+    const keys = ["name", "pid", "signal", "exit_status", "end", "state",
+                  "attempt", "failures", "delay_ns", "after_ns", "result",
+                  "reason", "status", "sensor", "previous_last_source_sequence",
+                  "first_source_sequence"];
+    const parts = keys.filter(k => f[k] !== undefined).map(k => `${k}=${f[k]}`);
+    return `${e.source} ${e.event} ${parts.join(" ")}`.trim();
+}

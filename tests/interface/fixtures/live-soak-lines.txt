@@ -1,0 +1,16 @@
+# Real LIVE lines copied byte-for-byte from the soak fault-injection note,
+# docs/reviews/M4-48h-soak-evidence/NOTE-20261206-soak-fault-injection.txt
+# (PR #39, commit 6ab52c0). Only whole lines are copied; the note's lines that
+# were cut short at the time (19:48 check, 'cut -c1-100') are left out.
+LIVE process=supervisor event=child_exit mono_ns=181773473424497 name=light pid=4796 signal=9 core=0 runtime_ns=175309714560794 end=crashed stop_requested=0 hb_valid=17531 hb_malformed=0 hb_partial=0
+LIVE process=supervisor event=restart_scheduled mono_ns=181773473479081 name=light failures=1 delay_ns=1000000000 reset=0
+LIVE process=supervisor event=child_start mono_ns=181774477629804 name=light pid=8519 attempt=2 heartbeat=light first_heartbeat_due_ns=60000000000 due_mono_ns=181834477627044
+LIVE process=supervisor event=heartbeat_first mono_ns=181774478958452 name=light pid=8519 state=OK after_ns=4716518 next_due_mono_ns=181804478937098
+LIVE sensor=light event=hub_sink_open transport=hub-socket mono_ns=181774478711577 path=/var/lib/plant-monitor/data/hub.sock pid=8519 boot_id=3e976986-3435-4727-9f3b-84d7a7cb484c sndbuf_request=4096
+LIVE sensor=light event=sample seq=1 tick=0 phase=MEASURE init=1 valid=1 value=628333 unit=millilux raw_count=754 stage=NONE i2c=OK errno=0 rejected_value=none wall_ns=1796602503708544818 mono_ns=181774660241407 clock_trust=TRUSTED reinit_scheduled=0
+LIVE sensor=light event=hub_connect transport=hub-socket mono_ns=181774660402345 attempt=initial sndbuf_requested=4096 sndbuf_actual=8192
+LIVE sensor=light event=sample seq=2 tick=1 phase=MEASURE init=0 valid=1 value=628333 unit=millilux raw_count=754 stage=NONE i2c=OK errno=0 rejected_value=none wall_ns=1796602513708432860 mono_ns=181784660129866 clock_trust=TRUSTED reinit_scheduled=0
+LIVE proc=hub event=conn_open mono_ns=181774660416199 conn=3 fd=7 slot=0 open=2
+LIVE proc=hub event=conn_sensor mono_ns=181774660524845 conn=3 sensor=light first_source_sequence=1
+LIVE proc=hub event=possible_gap mono_ns=181774660524845 sensor=light conn=3 previous_last_source_sequence=17531 first_source_sequence=1
+LIVE process=supervisor event=heartbeat mono_ns=187374953126036 running=3 waiting=0 gave_up=0 restarts=1 degraded=0 hangs=0 hang_detection=heartbeat hb_malformed=0

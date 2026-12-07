@@ -1,0 +1,473 @@
+"""test_exporter: unit and end-to-end tests for plant_monitor_view.
+
+Run: python3 -I -m unittest discover -s tests/interface -p 'test_*.py'
+(or `make interface-test`). LIVE lines come from the soak evidence
+fixture; every synthetic line is labelled SIMULATED.
+"""
+import contextlib
+import hashlib
+import io
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+SPEC = importlib.util.spec_from_file_location(
+    "plant_monitor_view",
+    os.path.join(ROOT, "interface", "exporter", "plant_monitor_view.py"))
+pmv = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(pmv)
+
+FIXTURE = os.path.join(HERE, "fixtures", "live-soak-lines.txt")
+
+
+def live_lines():
+    """live_lines: the real LIVE lines of the fixture, without comments."""
+    with open(FIXTURE, encoding="utf-8") as fh:
+        return [x for x in fh.read().splitlines() if x and x[0] != "#"]
+
+
+def write(path, text, mode="w"):
+    """write: create or append a test file."""
+    with open(path, mode, encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def tree_state(root):
+    """tree_state: every file's content hash, mode, mtime and atime."""
+    out = {}
+    for d, _dirs, files in os.walk(root):
+        for name in files:
+            p = os.path.join(d, name)
+            fd = os.open(p, os.O_RDONLY | os.O_NOATIME)  # never bump atime
+            try:
+                digest = hashlib.sha256(os.read(fd, 1 << 20)).hexdigest()
+            finally:
+                os.close(fd)
+            st = os.stat(p)
+            out[p] = (digest, stat.S_IMODE(st.st_mode), st.st_mtime_ns,
+                      st.st_atime_ns)
+    return out
+
+
+class ParseLineTest(unittest.TestCase):
+    """ParseLineTest: labels and key=value fields."""
+
+    def test_label_and_fields(self):
+        """test_label_and_fields: a real capture sample line."""
+        line = next(x for x in live_lines() if "event=sample seq=1 " in x)
+        label, f = pmv.parse_line(line)
+        self.assertEqual(label, "LIVE")
+        self.assertEqual(f["event"], "sample")
+        self.assertEqual(f["value"], "628333")
+        self.assertEqual(f["unit"], "millilux")
+
+    def test_quoted_value_and_unlabelled(self):
+        """test_quoted_value_and_unlabelled: quotes keep spaces."""
+        label, f = pmv.parse_line('event=x note="assuming it started" n=1')
+        self.assertIsNone(label)
+        self.assertEqual(f["note"], "assuming it started")
+        self.assertEqual(pmv.label_class(label), "unlabeled")
+
+
+class FollowerTest(unittest.TestCase):
+    """FollowerTest: incremental reading, replacement and bounds."""
+
+    def setUp(self):
+        """setUp: a fresh folder for each test."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.timeline = pmv.collections.deque(maxlen=pmv.TIMELINE_MAX)
+
+    def tearDown(self):
+        """tearDown: remove the folder."""
+        self.tmp.cleanup()
+
+    def follower(self, source):
+        """follower: a LogFollower for <dir>/<source>.log."""
+        return pmv.LogFollower(source, os.path.join(self.dir, source + ".log"),
+                               self.timeline)
+
+    def test_real_supervisor_fault(self):
+        """test_real_supervisor_fault: the soak's light kill and restart."""
+        sup = [x for x in live_lines() if "process=supervisor" in x]
+        write(os.path.join(self.dir, "supervisor.log"), "\n".join(sup) + "\n")
+        f = self.follower("supervisor")
+        f.poll()
+        child = f.derived["children"]["light"]
+        self.assertEqual(child["pid"], 8519)
+        self.assertEqual(child["state"], "running")
+        self.assertEqual(child["exits"], 1)
+        self.assertEqual(child["exit"]["signal"], "9")
+        self.assertEqual(child["hb_first_after_ns"], 4716518)
+        self.assertEqual(f.derived["status_line"]["restarts"], "1")
+        self.assertEqual(f.labels["LIVE"], len(sup))
+        events = [e["event"] for e in self.timeline]
+        self.assertEqual(events[:4], ["child_exit", "restart_scheduled",
+                                      "child_start", "heartbeat_first"])
+
+    def test_real_capture_and_hub(self):
+        """test_real_capture_and_hub: latest sample and possible_gap."""
+        lines = live_lines()
+        write(os.path.join(self.dir, "light.log"),
+              "\n".join(x for x in lines if "sensor=light" in x) + "\n")
+        write(os.path.join(self.dir, "hub.log"),
+              "\n".join(x for x in lines if "proc=hub" in x) + "\n")
+        light, hub = self.follower("light"), self.follower("hub")
+        light.poll()
+        hub.poll()
+        s = light.derived["sample"]
+        self.assertEqual((s["seq"], s["value"], s["valid"]), (2, 628333, True))
+        self.assertEqual(light.derived["boot_id"],
+                         "3e976986-3435-4727-9f3b-84d7a7cb484c")
+        self.assertEqual(light.derived["samples"], 2)
+        self.assertIn("possible_gap", [e["event"] for e in self.timeline])
+
+    def test_partial_line_waits_for_newline(self):
+        """test_partial_line_waits_for_newline: no half-written line."""
+        p = os.path.join(self.dir, "soil.log")
+        write(p, "SIMULATED sensor=soil event=sample seq=1 valid=1 val")
+        f = self.follower("soil")
+        f.poll()
+        self.assertEqual(f.line_count, 0)
+        write(p, "ue=500 unit=raw_counts mono_ns=10\n", "a")
+        f.poll()
+        self.assertEqual(f.derived["sample"]["value"], 500)
+        self.assertEqual(f.derived["sample"]["label"], "SIMULATED")
+
+    def test_truncation_and_replacement_reset(self):
+        """test_truncation_and_replacement_reset: read again from 0."""
+        p = os.path.join(self.dir, "hub.log")
+        write(p, "SIMULATED proc=hub event=heartbeat mono_ns=1\n" * 3)
+        f = self.follower("hub")
+        f.poll()
+        self.assertEqual(f.line_count, 3)
+        write(p, "SIMULATED proc=hub event=heartbeat mono_ns=2\n")  # shorter
+        f.poll()
+        self.assertEqual((f.truncations, f.line_count), (1, 1))
+        os.replace(p, p + ".old")                                  # new inode
+        write(p, "SIMULATED proc=hub event=exit mono_ns=3 status=0\n" * 2)
+        f.poll()
+        self.assertEqual(f.truncations, 2)
+        self.assertEqual(f.line_count, 2)
+
+    def test_missing_log(self):
+        """test_missing_log: reported as missing, never as zero activity."""
+        f = self.follower("light")
+        f.poll()
+        self.assertFalse(f.exists)
+        self.assertEqual(f.error, "missing")
+        self.assertIsNone(f.size)
+
+    def test_read_cap_per_tick(self):
+        """test_read_cap_per_tick: a big log is read over several ticks."""
+        p = os.path.join(self.dir, "light.log")
+        line = "SIMULATED sensor=light event=heartbeat mono_ns=5 " + "x" * 50
+        n = (pmv.TICK_READ_CAP_BYTES // (len(line) + 1)) * 2 + 10
+        write(p, (line + "\n") * n)
+        f = self.follower("light")
+        f.poll()
+        self.assertTrue(f.catching_up)
+        self.assertLessEqual(f.offset, pmv.TICK_READ_CAP_BYTES)
+        for _ in range(3):
+            f.poll()
+        self.assertFalse(f.catching_up)
+        self.assertEqual(f.line_count, n)
+        self.assertEqual(len(f.lines), pmv.RING_LINES)
+
+    def test_long_line_is_capped(self):
+        """test_long_line_is_capped: kept lines are bounded."""
+        p = os.path.join(self.dir, "hub.log")
+        write(p, "SIMULATED proc=hub event=x mono_ns=1 " + "y" * 5000 + "\n")
+        f = self.follower("hub")
+        f.poll()
+        self.assertEqual(len(f.lines[0]), pmv.LINE_CAP_CHARS)
+
+
+class ReviewFixTest(unittest.TestCase):
+    """ReviewFixTest: regressions for the fresh-context review's findings."""
+
+    def setUp(self):
+        """setUp: a fresh folder for each test."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        """tearDown: remove the folder."""
+        self.tmp.cleanup()
+
+    def script(self, name, body):
+        """script: an executable stand-in for storage-dump."""
+        path = os.path.join(self.dir, name)
+        write(path, "#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_reset_forgets_that_sources_timeline(self):
+        """test_reset_forgets_that_sources_timeline: no duplicate events."""
+        timeline = pmv.collections.deque(maxlen=pmv.TIMELINE_MAX)
+        p = os.path.join(self.dir, "supervisor.log")
+        sup = [x for x in live_lines() if "process=supervisor" in x]
+        write(p, "\n".join(sup) + "\n")
+        other = {"source": "hub", "event": "exit", "mono_ns": 1,
+                 "label": "SIMULATED", "fields": {}}
+        timeline.append(other)
+        f = pmv.LogFollower("supervisor", p, timeline)
+        f.poll()
+        n = len(timeline)
+        os.replace(p, p + ".old")             # same lines, new inode
+        write(p, "\n".join(sup) + "\n")
+        f.poll()
+        self.assertEqual(f.truncations, 1)
+        self.assertEqual(len(timeline), n)    # replaced, not doubled
+        self.assertIn(other, timeline)        # other sources kept
+
+    def test_snapshot_cap_is_enforced(self):
+        """test_snapshot_cap_is_enforced: huge reports, logs and tails."""
+        timeline = pmv.collections.deque(maxlen=pmv.TIMELINE_MAX)
+        followers = []
+        for name in ("supervisor", "hub", "light", "soil"):
+            p = os.path.join(self.dir, name + ".log")
+            write(p, ("SIMULATED proc=x event=e mono_ns=1 " + "z" * 500
+                      + "\n") * 300)
+            f = pmv.LogFollower(name, p, timeline)
+            f.poll()
+            followers.append(f)
+        soak = {"folders": [], "reports": [
+            {"file": f"r{i}", "error": None, "summary": None,
+             "stderr_bytes": 0, "mtime": 0,
+             "lines": ["SIMULATED " + "q" * 390] * 165}
+            for i in range(pmv.REPORTS_MAX)]}
+        storage = {"files": [{"file": f"f{i}", "records_tail":
+                              ["r" * pmv.LINE_CAP_CHARS] * 20}
+                             for i in range(pmv.DUMP_FILES_MAX)]}
+
+        class A:
+            """A: the arguments build_snapshot reads."""
+            service_unit, data_dir, home = "u", self.dir, self.dir
+            light_interval_s, soil_interval_s = 10, 60
+        text = pmv.build_snapshot(A, followers, timeline, storage, soak, 1)
+        self.assertLessEqual(len(text.encode()), pmv.SNAPSHOT_CAP_BYTES)
+        self.assertTrue(json.loads(text)["trimmed"])
+
+    def test_silent_hang_hits_the_deadline(self):
+        """test_silent_hang_hits_the_deadline: no output still times out."""
+        dump = self.script("hang", "exec sleep 5")
+        write(os.path.join(self.dir, "plant-1.log"), "")
+        with mock.patch.object(pmv, "DUMP_DEADLINE_S", 1.0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            t0 = time.monotonic()
+            res = pmv.run_storage_dump(dump, self.dir)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(res["files"][0]["error"], "timeout")
+        self.assertIsNone(res["files"][0]["exit_status"])
+
+    def test_stop_request_ends_a_dump(self):
+        """test_stop_request_ends_a_dump: SIGTERM is not held up."""
+        dump = self.script("hang", "exec sleep 5")
+        write(os.path.join(self.dir, "plant-1.log"), "")
+        t0 = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = pmv.run_storage_dump(
+                dump, self.dir, lambda: time.monotonic() - t0 > 0.3)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual(res["files"][0]["error"], "stopped")
+
+    def test_file_count_is_capped(self):
+        """test_file_count_is_capped: only the newest files are dumped."""
+        dump = self.script("ok", "echo 'SIMULATED summary records=0'")
+        for i in range(pmv.DUMP_FILES_MAX + 2):
+            write(os.path.join(self.dir, f"plant-{i:016d}.log"), "")
+        res = pmv.run_storage_dump(dump, self.dir)
+        self.assertEqual(len(res["files"]), pmv.DUMP_FILES_MAX)
+        self.assertEqual(res["skipped_files"], 2)
+        self.assertTrue(res["files"][-1]["file"].endswith(
+            f"plant-{pmv.DUMP_FILES_MAX + 1:016d}.log"))
+        self.assertEqual(res["files"][0]["summary"]["label"], "SIMULATED")
+
+    def test_unreadable_data_dir_is_an_error(self):
+        """test_unreadable_data_dir_is_an_error: not 'no storage file'."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            res = pmv.run_storage_dump("/bin/true",
+                                       os.path.join(self.dir, "missing"))
+        self.assertIn("No such file", res["error"])
+        self.assertRegex(out.getvalue(), r"event=error mono_ns=\d+ what=storage_list ")
+
+    def test_errors_are_logged_on_change_only(self):
+        """test_errors_are_logged_on_change_only: one line per change."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pmv.note_error("t:x", "boom")
+            pmv.note_error("t:x", "boom")
+            pmv.note_error("t:x", None)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r'event=error mono_ns=\d+ what=t:x error="boom"$')
+        self.assertRegex(lines[1], r"event=error_cleared mono_ns=\d+ what=t:x$")
+
+
+class HubStageTest(unittest.TestCase):
+    """HubStageTest: accepted and stored come from different lines."""
+
+    def test_accepted_then_synced(self):
+        """test_accepted_then_synced: both records, then the sync range."""
+        d = {}
+        pmv.take_hub(d, "accepted", "SIMULATED", {
+            "mono_ns": "10", "sensor": "light", "sequence": "41",
+            "source_sequence": "7", "valid": "1"})
+        self.assertEqual(d["accepted"]["light"]["sequence"], 41)
+        self.assertNotIn("store_sync", d)
+        pmv.take_hub(d, "store_sync", "SIMULATED", {
+            "mono_ns": "20", "first_sequence": "30", "last_sequence": "41"})
+        self.assertEqual(d["store_sync"]["last_sequence"], 41)
+        pmv.take_hub(d, "hub_start", "SIMULATED", {"mono_ns": "30"})
+        self.assertNotIn("accepted", d)
+
+
+class SnapshotTest(unittest.TestCase):
+    """SnapshotTest: labels, size cap and the atomic write."""
+
+    def test_overall_label(self):
+        """test_overall_label: LIVE, SIMULATED, MIXED or UNKNOWN."""
+        class F:
+            """F: a stand-in follower with label counts only."""
+            def __init__(self, live, sim):
+                self.labels = {"LIVE": live, "SIMULATED": sim}
+        self.assertEqual(pmv.overall_label([F(0, 0)]), "UNKNOWN")
+        self.assertEqual(pmv.overall_label([F(3, 0)]), "LIVE")
+        self.assertEqual(pmv.overall_label([F(0, 2)]), "SIMULATED")
+        self.assertEqual(pmv.overall_label([F(1, 0), F(0, 1)]), "MIXED")
+
+    def test_write_snapshot_mode_and_atomic(self):
+        """test_write_snapshot_mode_and_atomic: 0640, no temp left over."""
+        with tempfile.TemporaryDirectory() as d:
+            old = os.umask(0o022)
+            try:
+                p = os.path.join(d, "snapshot.json")
+                pmv.write_snapshot(p, '{"a":1}')
+                pmv.write_snapshot(p, '{"a":2}')
+            finally:
+                os.umask(old)
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o640)
+            self.assertEqual(os.listdir(d), ["snapshot.json"])
+            with open(p, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), {"a": 2})
+
+
+class EndToEndTest(unittest.TestCase):
+    """EndToEndTest: one full tick against a stand-in product folder."""
+
+    def setUp(self):
+        """setUp: product folders, logs, a soak report and a fake dumper."""
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.run_dir = os.path.join(t, "product", "run")
+        self.data_dir = os.path.join(t, "product", "data")
+        self.home = os.path.join(t, "home")
+        self.out = os.path.join(t, "out")
+        for d in (self.run_dir, self.data_dir, self.home, self.out):
+            os.makedirs(d)
+        lines = live_lines()
+        for name, key in (("supervisor", "process=supervisor"),
+                          ("hub", "proc=hub"), ("light", "sensor=light")):
+            write(os.path.join(self.run_dir, name + ".log"),
+                  "\n".join(x for x in lines if key in x) + "\n")
+        write(os.path.join(self.data_dir, "plant-0000000000000001.log"), "")
+        write(os.path.join(self.data_dir, "hub.lock"), "")
+        os.makedirs(os.path.join(self.home, "soak-20261204-173359"))
+        write(os.path.join(self.home, "soak-20261204-173359-report.txt"),
+              "SIMULATED report=summary findings=2\n")
+        write(os.path.join(self.home, "soak-20261204-173359-report.stderr"),
+              "")
+        self.dump = os.path.join(t, "fake-storage-dump")
+        write(self.dump, "#!/bin/sh\n"
+              "echo 'SIMULATED record=0 type=START sequence=1 valid=1'\n"
+              "echo 'SIMULATED record=1 type=light sequence=2 valid=1'\n"
+              "echo 'SIMULATED summary records=2 simulated_records=2 "
+              "start=1 light=1 soil=0 bad=0 tail_bytes=0'\n")
+        os.chmod(self.dump, 0o755)
+        for root in (os.path.join(t, "product"),):
+            for d, dirs, files in os.walk(root):
+                os.chmod(d, 0o700)
+                for name in files:
+                    fp = os.path.join(d, name)
+                    os.chmod(fp, 0o600)
+                    st = os.stat(fp)   # atime older than mtime: any plain
+                    os.utime(fp, ns=(st.st_mtime_ns - 10**12,  # read would
+                                     st.st_mtime_ns))          # update it
+        self.product = os.path.join(t, "product")
+
+    def tearDown(self):
+        """tearDown: remove everything."""
+        self.tmp.cleanup()
+
+    def test_once_reads_everything_and_changes_nothing(self):
+        """test_once_reads_everything_and_changes_nothing."""
+        before = tree_state(self.product)
+        out = os.path.join(self.out, "snapshot.json")
+        rc = pmv.main(["--run-dir", self.run_dir, "--data-dir", self.data_dir,
+                       "--home", self.home, "--out", out,
+                       "--storage-dump", self.dump, "--once",
+                       "--service-unit", "plant-monitor@test.service"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(tree_state(self.product), before,
+                         "the exporter changed a product file or its atime")
+        with open(out, encoding="utf-8") as fh:
+            snap = json.load(fh)
+        self.assertEqual(snap["label"], "LIVE")
+        self.assertEqual(snap["logs"]["soil"]["error"], "missing")
+        self.assertEqual(snap["logs"]["light"]["state"]["sample"]["seq"], 2)
+        self.assertEqual(snap["storage"]["files"][0]["summary"]["records"],
+                         "2")
+        self.assertEqual(snap["storage"]["files"][0]["exit_status"], 0)
+        self.assertEqual(snap["soak"]["folders"], ["soak-20261204-173359"])
+        self.assertEqual(snap["soak"]["reports"][0]["summary"]["findings"],
+                         "2")
+        self.assertEqual(snap["soak"]["reports"][0]["stderr_bytes"], 0)
+        self.assertLessEqual(os.path.getsize(out), pmv.SNAPSHOT_CAP_BYTES)
+
+    def test_usage_error_exits_2(self):
+        """test_usage_error_exits_2: argparse usage errors."""
+        with self.assertRaises(SystemExit) as cm:
+            pmv.parse_args(["--run-dir", "x"])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_sigterm_exits_0(self):
+        """test_sigterm_exits_0: a running exporter stops cleanly."""
+        out = os.path.join(self.out, "snapshot.json")
+        proc = subprocess.Popen(
+            [sys.executable, "-I", SPEC.origin, "--run-dir", self.run_dir,
+             "--data-dir", self.data_dir, "--home", self.home, "--out", out,
+             "--storage-dump", self.dump, "--interval-s", "1"],
+            stdout=subprocess.PIPE, text=True)
+        first = proc.stdout.readline()
+        heartbeat = proc.stdout.readline()
+        proc.terminate()
+        rest, _ = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("event=start", first)
+        self.assertIn("event=heartbeat", heartbeat)   # within the first tick
+        self.assertRegex(rest, r"event=exit mono_ns=\d+ status=0 signal=15")
+
+    def test_real_storage_dump_if_built(self):
+        """test_real_storage_dump_if_built: the project's own decoder."""
+        real = os.path.join(ROOT, "build", "storage-dump")
+        if not os.access(real, os.X_OK):
+            self.skipTest("build/storage-dump not built")
+        res = pmv.run_storage_dump(real, self.data_dir)
+        f = res["files"][0]
+        self.assertEqual(f["summary"]["label"], "NO_RECORDS")
+        self.assertEqual(f["exit_status"], 1)   # an empty file fails its check
+
+
+if __name__ == "__main__":
+    unittest.main()

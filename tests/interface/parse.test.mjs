@@ -1,0 +1,127 @@
+// parse.test.mjs: unit tests for the Cockpit page's pure functions.
+// Run: node --test tests/interface/   (or `make interface-test`).
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+    labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
+    formatReading, formatAge, snapshotFreshness, processRows, filterLines,
+    unitObjectPath, displayedFreshness, formatWallNs, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
+} from "../../interface/cockpit/plant-monitor/parse.js";
+
+const BOOT = "3e976986-3435-4727-9f3b-84d7a7cb484c";
+const S = 1e9;
+
+test("labels are never guessed", () => {
+    assert.equal(labelBadge("LIVE"), "LIVE");
+    assert.equal(labelBadge("SIMULATED"), "SIMULATED");
+    assert.equal(labelBadge("MIXED"), "MIXED");
+    assert.equal(labelBadge(undefined), "UNKNOWN");
+    assert.equal(labelBadge("live"), "UNKNOWN");
+});
+
+test("boot IDs must both be known and equal", () => {
+    assert.equal(bootMatches(BOOT, BOOT), true);
+    assert.equal(bootMatches(BOOT, "other"), false);
+    assert.equal(bootMatches(BOOT, undefined), false);
+    assert.equal(bootMatches("", ""), false);
+});
+
+test("freshness: current up to 2 intervals, stale after", () => {
+    const sample = { mono_ns: 100 * S };
+    assert.equal(readingFreshness(sample, 120 * S, 10 * S, true).state, "CURRENT");
+    assert.equal(readingFreshness(sample, 120 * S + 1, 10 * S, true).state, "STALE");
+    // the completed soak: the light sample from 19:51 seen 1.5 h later
+    const r = readingFreshness({ mono_ns: 187536828000000 }, 187536828000000 + 5400 * S, 10 * S, true);
+    assert.equal(r.state, "STALE");
+    assert.equal(Math.round(r.ageS), 5400);
+});
+
+test("freshness: unknown without a reading, boot match or time", () => {
+    assert.equal(readingFreshness(null, 1, 1, true).state, "UNKNOWN");
+    assert.equal(readingFreshness({ mono_ns: 1 }, 2, 10, false).reason, "different or unknown boot");
+    assert.equal(readingFreshness({ mono_ns: null }, 2, 10, true).state, "UNKNOWN");
+    assert.equal(readingFreshness({ mono_ns: 5 }, 2, 10, true).state, "UNKNOWN"); // clock went back
+});
+
+test("storage stage: accepted is not stored until a sync covers it", () => {
+    const acc = { sequence: 41, source_sequence: 7, mono_ns: 10 };
+    assert.equal(storageStage(null, null), "none");
+    assert.equal(storageStage(acc, null), "accepted");
+    assert.equal(storageStage(acc, { last_sequence: 40 }), "accepted");
+    assert.equal(storageStage(acc, { last_sequence: 41 }), "stored");
+});
+
+test("same reading needs the same source sequence, accepted after the sample", () => {
+    const sample = { seq: 7, mono_ns: 10 };
+    assert.equal(sameReading(sample, { source_sequence: 7, mono_ns: 11 }), true);
+    assert.equal(sameReading(sample, { source_sequence: 6, mono_ns: 11 }), false);
+    assert.equal(sameReading(sample, { source_sequence: 7, mono_ns: 9 }), false);
+});
+
+test("values keep their units", () => {
+    assert.equal(formatReading({ value: 628333, unit: "millilux" }), "628.333 lux (628333 millilux)");
+    assert.equal(formatReading({ value: 837, unit: "raw_counts" }), "837 raw_counts");
+    assert.equal(formatReading(null), "none");
+});
+
+test("ages are readable and unknown stays unknown", () => {
+    assert.equal(formatAge(5), "5 s");
+    assert.equal(formatAge(125), "2 min 5 s");
+    assert.equal(formatAge(5400), "1 h 30 min");
+    assert.equal(formatAge(null), "unknown");
+});
+
+test("exporter freshness from the browser clock", () => {
+    assert.equal(snapshotFreshness(1000, 1000 + SNAPSHOT_STALE_MS).state, "CURRENT");
+    assert.equal(snapshotFreshness(1000, 1001 + SNAPSHOT_STALE_MS).state, "STALE");
+    assert.equal(snapshotFreshness(null, 5).state, "UNKNOWN");
+});
+
+test("process rows: restarts, and 'stopped' after the supervisor exited", () => {
+    const sup = {
+        supervisor: { state: "exited", pid: 4789 },
+        children: { light: { starts: 2, pid: 8519, state: "running", hangs: 0, degraded: 0,
+                             exit: { signal: "9", end: "crashed" } } },
+    };
+    const rows = processRows(sup, {}, 0);
+    const light = rows.find(r => r.name === "light");
+    assert.equal(light.restarts, 1);
+    assert.equal(light.state, "stopped");
+    assert.equal(rows.find(r => r.name === "hub").restarts, null); // unknown, not 0
+});
+
+test("log filter: sources, event, order and the hard cap", () => {
+    const logs = {
+        hub: { recent: ["LIVE proc=hub event=heartbeat mono_ns=3", "LIVE proc=hub event=exit mono_ns=5"] },
+        light: { recent: ["LIVE sensor=light event=sample mono_ns=4"] },
+    };
+    assert.deepEqual(filterLines(logs, ["hub", "light"], "", 10).map(l => l.mono), [3, 4, 5]);
+    assert.deepEqual(filterLines(logs, ["hub"], "exit", 10).map(l => l.line), ["LIVE proc=hub event=exit mono_ns=5"]);
+    const many = { hub: { recent: Array.from({ length: 5000 }, (_, i) => `x event=e mono_ns=${i}`) } };
+    assert.equal(filterLines(many, ["hub"], "", 1e9).length, LOG_VIEW_MAX);
+});
+
+test("unit object path uses systemd's escaping", () => {
+    assert.equal(unitObjectPath("plant-monitor@plantmonitor.service"),
+        "/org/freedesktop/systemd1/unit/plant_2dmonitor_40plantmonitor_2eservice");
+    assert.equal(unitObjectPath("1x.service"), "/org/freedesktop/systemd1/unit/_31x_2eservice");
+});
+
+test("a dead exporter never leaves a reading CURRENT", () => {
+    const cur = { state: "CURRENT", ageS: 3, reason: null };
+    const stale = { state: "STALE", ageS: 90, reason: null };
+    const ok = { state: "CURRENT" }, dead = { state: "STALE" };
+    assert.equal(displayedFreshness(cur, ok, null).state, "CURRENT");
+    assert.equal(displayedFreshness(cur, dead, null).state, "UNKNOWN");
+    assert.equal(displayedFreshness(cur, ok, "snapshot file not found").state, "UNKNOWN");
+    assert.equal(displayedFreshness(cur, { state: "UNKNOWN" }, null).state, "UNKNOWN");
+    assert.equal(displayedFreshness(stale, dead, null).state, "STALE");
+    assert.equal(displayedFreshness(stale, dead, null).ageS, null);
+});
+
+test("wall times: valid, missing and absurd", () => {
+    assert.equal(formatWallNs(1764891239000000000), "2025-12-04T23:33:59.000Z");
+    assert.equal(formatWallNs(0), "no valid wall time");
+    assert.equal(formatWallNs(1e30), "no valid wall time");
+    assert.equal(formatWallNs("x"), "no valid wall time");
+});

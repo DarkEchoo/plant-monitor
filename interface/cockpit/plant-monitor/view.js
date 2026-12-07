@@ -1,0 +1,318 @@
+/*
+ * view.js: the read-only plant-monitor Cockpit page.
+ *
+ * It reads ONE file, the exporter's snapshot (bounded with max_read_size),
+ * and the product unit's properties over D-Bus (Properties.GetAll only).
+ * It starts no process, writes nothing, asks for no administrative access
+ * and has no control that changes the product. All text from logs is
+ * shown with textContent, never as HTML.
+ */
+import {
+    labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
+    formatReading, formatAge, formatBytes, snapshotFreshness, processRows,
+    displayedFreshness, formatWallNs,
+    filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
+} from "./parse.js";
+
+const SNAPSHOT_PATH = "/run/plant-monitor-view/snapshot.json";
+const SNAPSHOT_MAX_BYTES = 600 * 1024;
+const POLL_MS = 5000;
+const UNIT_POLL_MS = 15000;
+
+const state = {
+    snapshot: null,
+    lastSeq: null,
+    lastChangeMs: null,
+    readError: null,
+    inFlight: false,
+    unit: null,
+    unitError: null,
+    logSources: new Set(["supervisor", "hub", "light", "soil"]),
+    logEvent: "",
+    logMax: 200,
+    paused: false,
+};
+
+/* el: a new element with an optional class and text (never HTML). */
+function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+}
+
+/* badge: a small coloured label. */
+function badge(text, kind) {
+    return el("span", "badge badge-" + (kind || String(text).toLowerCase()), text);
+}
+
+/* section: replace a section's body with new content. */
+function section(id, ...children) {
+    const body = document.getElementById(id);
+    body.replaceChildren(...children);
+}
+
+/* table: a simple table from header names and row arrays. */
+function table(headers, rows) {
+    const t = el("table", "pm-table");
+    const tr = el("tr");
+    headers.forEach(h => tr.appendChild(el("th", null, h)));
+    t.appendChild(el("thead")).appendChild(tr);
+    const tb = el("tbody");
+    rows.forEach(r => {
+        const row = el("tr");
+        r.forEach(c => {
+            const td = el("td");
+            if (c instanceof Node) td.appendChild(c); else td.textContent = c ?? "—";
+            row.appendChild(td);
+        });
+        tb.appendChild(row);
+    });
+    t.appendChild(tb);
+    return t;
+}
+
+/* readSnapshot: one bounded read of the snapshot (skipped if busy/hidden). */
+function readSnapshot() {
+    if (state.inFlight || document.hidden) return;
+    state.inFlight = true;
+    cockpit.file(SNAPSHOT_PATH, { syntax: JSON, max_read_size: SNAPSHOT_MAX_BYTES })
+        .read()
+        .then(content => {
+            state.readError = content === null ? "snapshot file not found (is plant-monitor-view running?)" : null;
+            if (content !== null && content.seq !== state.lastSeq) {
+                state.snapshot = content;
+                state.lastSeq = content.seq;
+                state.lastChangeMs = Date.now();
+            }
+            state.inFlight = false;
+            render();
+        })
+        .catch(err => {
+            state.readError = (err && (err.message || err.problem)) || String(err);
+            state.inFlight = false;
+            render();
+        });
+}
+
+/* readUnit: the product unit's state (read-only property query). */
+function readUnit() {
+    const unitName = state.snapshot && state.snapshot.service_unit;
+    if (!unitName || document.hidden) return;
+    const client = cockpit.dbus("org.freedesktop.systemd1", { bus: "system" });
+    const path = unitObjectPath(unitName);
+    Promise.all([
+        client.call(path, "org.freedesktop.DBus.Properties", "GetAll", ["org.freedesktop.systemd1.Unit"]),
+        client.call(path, "org.freedesktop.DBus.Properties", "GetAll", ["org.freedesktop.systemd1.Service"]),
+    ]).then(([[unit], [svc]]) => {
+        state.unit = {
+            name: unitName,
+            active: unit.ActiveState && unit.ActiveState.v,
+            sub: unit.SubState && unit.SubState.v,
+            file: unit.UnitFileState && unit.UnitFileState.v,
+            restarts: svc.NRestarts && svc.NRestarts.v,
+            mainPid: svc.MainPID && svc.MainPID.v,
+        };
+        state.unitError = null;
+    }).catch(err => {
+        state.unitError = (err && err.message) || String(err);
+    }).finally(() => { client.close(); render(); });
+}
+
+/* renderHeader: data label, snapshot freshness and the product's state. */
+function renderHeader(s) {
+    const fresh = snapshotFreshness(state.lastChangeMs, Date.now());
+    const label = labelBadge(s && s.label);
+    const parts = [badge(label)];
+    parts.push(el("span", "pm-meta", ` snapshot #${s ? s.seq : "—"} · updated ${formatAge(fresh.ageS)} ago `));
+    if (fresh.state === "STALE") parts.push(badge("EXPORTER STALE", "stale"));
+    if (state.readError) parts.push(el("span", "pm-error", " " + state.readError));
+    const u = state.unit;
+    const unitText = u ? `${u.name}: ${u.active}/${u.sub}, ${u.file}, systemd restarts ${u.restarts}`
+        : (state.unitError ? `unit status unavailable: ${state.unitError}` : "unit status: loading");
+    parts.push(el("div", "pm-meta", unitText));
+    section("pm-header", ...parts);
+
+    const banners = [];
+    if (label === "SIMULATED" || label === "MIXED")
+        banners.push(el("div", "pm-banner pm-banner-sim", `${label} data: these are not real sensor readings.`));
+    const supState = s && s.logs && s.logs.supervisor && s.logs.supervisor.state &&
+        s.logs.supervisor.state.supervisor && s.logs.supervisor.state.supervisor.state;
+    if (supState === "exited" || (u && u.active && u.active !== "active"))
+        banners.push(el("div", "pm-banner pm-banner-stopped",
+            "plant-monitor is not running. This page shows the last completed run; its readings are marked STALE (UNKNOWN if the Pi has rebooted since)."));
+    if (s && (snapshotFreshness(state.lastChangeMs, Date.now()).state !== "CURRENT" || state.readError))
+        banners.push(el("div", "pm-banner pm-banner-stopped",
+            "The exporter is not updating the snapshot. Nothing below is current; readings are shown as STALE or UNKNOWN."));
+    section("pm-banners", ...banners);
+}
+
+/* renderProcesses: supervisor, hub and both captures. */
+function renderProcesses(s) {
+    const sup = s.logs.supervisor ? s.logs.supervisor.state : {};
+    const rows = processRows(sup, s.logs, s.system.mono_ns).map(r => [
+        r.name, badge(r.state, r.state), r.pid, r.restarts, r.hangs, r.degraded,
+        r.lastExit ? `${r.lastExit.signal ? "signal " + r.lastExit.signal : "status " + r.lastExit.exit_status} (${r.lastExit.end})` : "—",
+        formatAge(r.lastLineAgeS),
+    ]);
+    const status = sup && sup.status_line;
+    const note = el("p", "pm-note",
+        "Per-child heartbeat age is not logged. 'Last log line' is the age of that program's newest line; " +
+        (status ? `supervisor status: running=${status.running} restarts=${status.restarts} hangs=${status.hangs} degraded=${status.degraded}` : "no supervisor status line yet"));
+    section("pm-processes", table(["Process", "State", "PID", "Restarts", "Hangs", "Degraded", "Last exit", "Last log line"], rows), note);
+}
+
+/* renderReadings: latest light and soil readings with their stage. */
+function renderReadings(s) {
+    const hub = (s.logs.hub && s.logs.hub.state) || {};
+    const rows = ["light", "soil"].map(sensor => {
+        const cap = (s.logs[sensor] && s.logs[sensor].state) || {};
+        const sample = cap.sample;
+        const bootOk = bootMatches(s.system.boot_id, cap.boot_id);
+        const fresh = displayedFreshness(
+            readingFreshness(sample, s.system.mono_ns, s.intervals_ns[sensor], bootOk),
+            snapshotFreshness(state.lastChangeMs, Date.now()), state.readError);
+        const accepted = hub.accepted && hub.accepted[sensor];
+        const stage = storageStage(accepted, hub.store_sync);
+        const same = sameReading(sample, accepted);
+        const stageText = stage === "none" ? "not seen by the hub"
+            : `${same ? "this reading" : "latest hub record (seq " + accepted.source_sequence + ")"}: ` +
+              (stage === "stored" ? `stored (synced through #${hub.store_sync.last_sequence})` : "accepted through the socket, not yet stored");
+        return [
+            sensor,
+            sample ? badge(sample.label) : "—",
+            formatReading(sample),
+            sample ? (sample.valid ? badge("valid", "ok") : badge("INVALID", "bad")) : "—",
+            sample ? `${sample.i2c}${sample.errno ? " errno " + sample.errno : ""}` : "—",
+            sample ? `${formatWallNs(sample.wall_ns)} (${sample.clock_trust ?? "clock trust unknown"})` : "—",
+            badge(fresh.state, fresh.state.toLowerCase()),
+            fresh.ageS === null ? fresh.reason : formatAge(fresh.ageS),
+            stageText,
+        ];
+    });
+    const advice = hub.advice;
+    section("pm-readings",
+        table(["Sensor", "Data", "Value", "Validity", "I2C", "Measured (Pi wall clock)", "Freshness", "Age", "Storage"], rows),
+        el("p", "pm-note", advice ? `Latest advice (${advice.label}): ${advice.advice || "—"}${advice.uncalibrated ? " · uncalibrated: " + advice.uncalibrated : ""}` : "No advice line yet."),
+        el("p", "pm-note", "Measured = capture 'sample' line. Accepted = hub 'accepted' line (arrived through the socket). Stored = covered by a later 'store_sync' (after fdatasync). Verified = storage-dump below."));
+}
+
+/* renderTimeline: recent fault and recovery events, oldest first. */
+function renderTimeline(s) {
+    const list = el("ol", "pm-timeline");
+    const events = s.timeline || [];
+    if (!events.length) list.appendChild(el("li", null, "No fault or recovery events in the logs read so far."));
+    events.forEach(e => {
+        const li = el("li");
+        li.appendChild(badge(e.label));
+        li.appendChild(el("span", "pm-mono", ` mono ${e.mono_ns ?? "none"} `));
+        li.appendChild(el("span", null, timelineText(e)));
+        list.appendChild(li);
+    });
+    section("pm-timeline", list, el("p", "pm-note", `Newest ${s.limits.timeline_max} events at most.`));
+}
+
+/* renderSystem: uptime, load, memory and disk space. */
+function renderSystem(s) {
+    const sys = s.system;
+    const mem = sys.memory || {};
+    const disks = Object.entries(sys.disks || {}).map(([name, d]) =>
+        d.error ? `${name}: ${d.error}` : `${name} ${d.path}: ${formatBytes(d.free_bytes)} free of ${formatBytes(d.total_bytes)}`);
+    section("pm-system", table(["Uptime", "Load (1/5/15 min)", "CPUs", "Memory available", "Disk"], [[
+        formatAge(sys.uptime_s),
+        sys.loadavg ? sys.loadavg.join(" / ") : "unknown",
+        sys.cpu_count,
+        mem.MemAvailable_kb ? `${formatBytes(mem.MemAvailable_kb * 1024)} of ${formatBytes(mem.MemTotal_kb * 1024)}` : "unknown",
+        disks.join(" · "),
+    ]]));
+}
+
+/* renderStorage: storage-dump's summary for each storage file. */
+function renderStorage(s) {
+    const st = s.storage;
+    if (!st || !st.files || !st.files.length) {
+        section("pm-storage", el("p", "pm-note", "storage-dump has not run yet, or there is no storage file."));
+        return;
+    }
+    const rows = st.files.map(f => {
+        const sum = f.summary || {};
+        const tailNote = Number(sum.tail_bytes) > 0 ? " (partial record at the end: a write may be in progress)" : "";
+        return [f.file.split("/").pop(), sum.label ? badge(sum.label) : "—",
+            sum.records ?? "—", sum.light ?? "—", sum.soil ?? "—", sum.bad ?? f.bad_lines,
+            f.error ? f.error : `exit ${f.exit_status}${tailNote}`];
+    });
+    section("pm-storage",
+        table(["File", "Data", "Records", "Light", "Soil", "Bad", "storage-dump"], rows),
+        el("p", "pm-note", `storage-dump runs at most every 5 minutes, under the exporter's CPU and I/O limits.`));
+}
+
+/* renderSoak: soak folders and the newest report files (read-only). */
+function renderSoak(s) {
+    const soak = s.soak || { folders: [], reports: [] };
+    const parts = [el("p", "pm-note", `Soak folders: ${soak.folders.join(", ") || "none"}`)];
+    soak.reports.forEach(r => {
+        const d = el("details", "pm-report");
+        const sum = r.summary ? ` · findings=${r.summary.findings}` : "";
+        d.appendChild(el("summary", null, `${r.file}${sum} · stderr ${r.stderr_bytes ?? "?"} B${r.error ? " · " + r.error : ""}`));
+        d.appendChild(el("pre", "pm-pre", r.lines.join("\n")));
+        parts.push(d);
+    });
+    section("pm-soak", ...parts);
+}
+
+/* renderLogs: bounded, filtered recent lines from the chosen programs. */
+function renderLogs(s) {
+    if (state.paused) return;
+    const lines = filterLines(s.logs, [...state.logSources], state.logEvent.trim(), state.logMax);
+    const pre = el("pre", "pm-pre pm-logs");
+    pre.textContent = lines.map(l => `[${l.source}] ${l.line}`).join("\n") || "(no matching lines)";
+    const meta = Object.values(s.logs).map(l =>
+        `${l.path.split("/").pop()}: ${l.exists ? formatBytes(l.size) : "missing"}${l.catching_up ? " (catching up)" : ""}${l.truncations ? `, replaced/truncated ${l.truncations}×` : ""}${l.error ? ", " + l.error : ""}`);
+    section("pm-logs-body", pre, el("p", "pm-note", meta.join(" · ")));
+}
+
+/* render: redraw every section from the latest snapshot. */
+function render() {
+    const s = state.snapshot;
+    renderHeader(s);
+    if (!s) return;
+    renderProcesses(s);
+    renderReadings(s);
+    renderTimeline(s);
+    renderSystem(s);
+    renderStorage(s);
+    renderSoak(s);
+    renderLogs(s);
+}
+
+/* setupLogControls: process checkboxes, event filter, size and pause. */
+function setupLogControls() {
+    document.querySelectorAll("input[name=pm-src]").forEach(box => {
+        box.addEventListener("change", () => {
+            if (box.checked) state.logSources.add(box.value); else state.logSources.delete(box.value);
+            render();
+        });
+    });
+    document.getElementById("pm-event").addEventListener("input", e => { state.logEvent = e.target.value; render(); });
+    const size = document.getElementById("pm-lines");
+    size.max = String(LOG_VIEW_MAX);
+    size.addEventListener("change", e => { state.logMax = Math.max(1, Math.min(Math.floor(Number(e.target.value)) || 200, LOG_VIEW_MAX)); render(); });
+    document.getElementById("pm-pause").addEventListener("click", e => {
+        state.paused = !state.paused;
+        e.target.textContent = state.paused ? "Resume log view" : "Pause log view";
+        render();
+    });
+}
+
+/* start: first read, then bounded polling while the page is visible. */
+function start() {
+    setupLogControls();
+    readSnapshot();
+    setInterval(readSnapshot, POLL_MS);
+    setInterval(readUnit, UNIT_POLL_MS);
+    setTimeout(readUnit, 1000);
+    setInterval(render, 1000 * 5);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) readSnapshot(); });
+}
+
+document.addEventListener("DOMContentLoaded", start);

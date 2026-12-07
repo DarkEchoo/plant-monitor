@@ -287,3 +287,35 @@ bug that you caught.
     - `test_hub_listed_first` was added.
     - Desktop measurement, 10 runs each: hub first gave 0 dropped first readings; captures first gave 2 per run. All runs stopped the hub last.
     - Checks: see the review record.
+
+## Episode: read-only Cockpit page, a revised plan and two review blockers (M5), 2026-12-06
+
+- **Prompts (summarized):**
+  - Plan a private, read-only monitoring dashboard reachable through Tailscale.
+  - Then the correction: a custom Cockpit page like my other Cockpit managers. It must reuse the logs and `storage-dump`, have no controls, label LIVE/SIMULATED, stale/current and accepted/stored, and bound polling and log reads.
+  - Inspect the Pi over SSH, read-only.
+  - Verify that the exporter's sandbox really blocks writes and signals.
+  - After Michael approved: implement it within the isolated, read-only scope, and record the Tailscale exception.
+- **Revised plan:**
+  - The first plan was a standalone web dashboard; I replaced it with a Cockpit page.
+  - The first sandbox in the plan relied on running as the product's user with read-only mounts. My sandbox test showed that a same-user process could still `flock` `hub.lock`, connect to `hub.sock` and deliver a fake reading, and send `SIGSTOP`. The plan was corrected (`PrivatePIDs`, a syscall filter, `PrivateNetwork`) before any code was written.
+- **My decisions:**
+  - Tailscale-only access is recorded as a team exception to the "LAN-only" wording, **not** as instructor approval (`docs/design.md`, `deploy/cockpit/README.md`).
+  - The completed soak is shown with its readings labelled STALE until a fresh run is separately authorized.
+  - Nothing on the Pi changes until the PR is reviewed.
+- **Pi inspection (read-only):**
+  - No Cockpit installed; the product unit is disabled; logs are 0700/0600; `~/plant-monitor` is clean at `v0.1.0`.
+  - The soak logs were copied with `noatime` and verified against the #39 manifest. The copies stay outside Git.
+- **Fresh-context review:**
+  - It found 2 blockers that I had missed:
+    - readings stayed CURRENT when the exporter died;
+    - an empty `tailscale ip` in the install step would have opened Cockpit on every interface.
+  - It also found 10 should-fix items. All are fixed or documented, with regression tests: `docs/reviews/M5-cockpit-dashboard-agent-review.md`.
+- **Agent mistakes during the work, caught by tests:**
+  - an exporter write line the read-only lint did not accept;
+  - test expectations with the wrong field order.
+
+  In both cases the test was right or was corrected; no check was weakened.
+- **Results (WSL):** `make interface-test` (lint, Python 23/23, Node 14/14), `sandbox_check.sh` OK, `systemd-analyze verify` OK, `make` and `make test` exit 0.
+- **Pending on the Pi:** the `MODE=system` sandbox check, the page in a browser, heartbeat and catch-up timing, and the installation. All need Michael's review first.
+- **Transcripts:** the raw session and reviewer transcripts are kept unedited in a private folder outside the repository, as before.

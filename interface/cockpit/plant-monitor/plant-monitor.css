@@ -1,0 +1,26 @@
+/* plant-monitor.css: plain styles that follow Cockpit's light/dark look. */
+:root { color-scheme: light dark; --pm-border: #8885; --pm-muted: #888; }
+body { margin: 0; font-family: "Red Hat Text", "Open Sans", system-ui, sans-serif; font-size: 14px; }
+.pm { padding: 1rem; display: grid; gap: 1rem; max-width: 1400px; }
+.pm-card { border: 1px solid var(--pm-border); border-radius: 6px; padding: 0.75rem 1rem; }
+.pm-card h1 { font-size: 1.4rem; margin: 0 0 0.5rem; }
+.pm-card h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+.pm-readonly { font-size: 0.8rem; border: 1px solid var(--pm-border); border-radius: 3px; padding: 0 0.4rem; color: var(--pm-muted); }
+.pm-meta, .pm-note { color: var(--pm-muted); }
+.pm-note { margin: 0.5rem 0 0; font-size: 0.9rem; }
+.pm-error { color: #c9190b; }
+.pm-table { border-collapse: collapse; width: 100%; }
+.pm-table th, .pm-table td { text-align: left; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--pm-border); vertical-align: top; }
+.pm-pre { white-space: pre-wrap; word-break: break-all; font-family: "Red Hat Mono", monospace; font-size: 12px; margin: 0.5rem 0 0; }
+.pm-logs { max-height: 28rem; overflow: auto; }
+.pm-mono { font-family: "Red Hat Mono", monospace; color: var(--pm-muted); }
+.pm-timeline { margin: 0; padding-left: 1.5rem; }
+.pm-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+.pm-banner { padding: 0.6rem 1rem; border-radius: 6px; font-weight: 600; margin-bottom: 0.5rem; }
+.pm-banner-sim { background: #f0ab00; color: #151515; }
+.pm-banner-stopped { background: #8885; }
+.badge { display: inline-block; padding: 0 0.45rem; border-radius: 3px; font-size: 0.8rem; font-weight: 600; border: 1px solid currentColor; }
+.badge-live, .badge-current, .badge-ok, .badge-running { color: #3e8635; }
+.badge-simulated, .badge-mixed { background: #f0ab00; color: #151515; }
+.badge-stale, .badge-unknown, .badge-stopped, .badge-exited, .badge-starting { color: #8a8d90; }
+.badge-hung, .badge-degraded, .badge-gave_up, .badge-bad { color: #c9190b; }

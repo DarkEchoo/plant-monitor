@@ -145,7 +145,7 @@ SUPERVISOR_LINUX_SRCS := src/supervisor/supervisor_linux.c $(SUPERVISOR_SRCS)
 SUPERVISOR_LINUX_HDRS := include/supervisor/supervisor_linux.h \
 	src/supervisor/supervisor_linux_sys.h $(SUPERVISOR_HDRS)
 
-.PHONY: all test asan memcheck clean
+.PHONY: all test asan memcheck clean interface-test
 
 all: $(TARGET) $(DIAG_TARGET) $(CAPTURE_PROG_TARGET) $(DUMP_TARGET) \
 	$(HUB_PROG_TARGET) $(SOAK_PROG_TARGET) $(REPORT_PROG_TARGET) \
@@ -421,6 +421,15 @@ memcheck: $(TEST_TARGET) $(TRANSPORT_TEST_TARGET) $(LINUX_TEST_TARGET) \
 	else \
 		echo "valgrind is not installed"; exit 1; \
 	fi
+
+# interface-test: the optional, read-only Cockpit page and its exporter
+# (deploy/cockpit/README.md). Kept out of `make test` so the C suite needs
+# no Node.js. NODE can name another node binary (e.g. NODE=node.exe in WSL).
+NODE ?= node
+interface-test: $(DUMP_TARGET)
+	sh tests/interface/lint_readonly.sh
+	python3 -I -m unittest discover -s tests/interface -p 'test_*.py' -v
+	$(NODE) --test tests/interface/parse.test.mjs
 
 clean:
 	rm -rf $(BUILD_DIR)

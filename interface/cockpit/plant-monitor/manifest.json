@@ -1,0 +1,14 @@
+{
+    "version": 0,
+    "tools": {
+        "index": {
+            "label": "Plant monitor",
+            "order": 90,
+            "keywords": [
+                {
+                    "matches": ["plant", "soil", "light", "sensor", "soak"]
+                }
+            ]
+        }
+    }
+}
