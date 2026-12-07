@@ -1,0 +1,86 @@
+Fault injection: kill -9 of the light capture, AFTER the official 48 h soak window
+Soak window: 2026-12-04 17:33:59 CST to 2026-12-06 17:33:59 CST (recorder pid 4867, out ~/soak-20261204-173359)
+Service and recorder left running; nothing stopped.
+pre-check: pid=4796 comm=plant-capture ppid=4789 cmd=/home/plantmonitor/plant-monitor/build/plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock --heartbeat-fd 3 
+pre: supervisor.log lines=17537 light.log lines=37985
+last light sample before: LIVE sensor=light event=sample seq=17531 tick=17530 phase=MEASURE init=0 valid=1 value=629167 unit=millilux raw_count=755 stage=NONE i2c=OK errno=0 rejected_value=none wall_ns=1796602492993042375 mono_ns=181763944739485 clock_trust=TRUSTED reinit_scheduled=0
+KILL sent at 2026-12-06 18:15:02.515988159 CST realtime_ns=1796602502515988159
+kill exit status=0
+== 30 s later, 2026-12-06 18:15:32 CST
+-- new supervisor.log lines
+LIVE process=supervisor event=child_exit mono_ns=181773473424497 name=light pid=4796 signal=9 core=0 runtime_ns=175309714560794 end=crashed stop_requested=0 hb_valid=17531 hb_malformed=0 hb_partial=0
+LIVE process=supervisor event=restart_scheduled mono_ns=181773473479081 name=light failures=1 delay_ns=1000000000 reset=0
+LIVE process=supervisor event=child_start mono_ns=181774477629804 name=light pid=8519 attempt=2 heartbeat=light first_heartbeat_due_ns=60000000000 due_mono_ns=181834477627044
+LIVE process=supervisor event=heartbeat_first mono_ns=181774478958452 name=light pid=8519 state=OK after_ns=4716518 next_due_mono_ns=181804478937098
+   4789       1 Fri Dec  4 17:33:12 2026 /home/plantmonitor/plant-monitor/build/plant-supervisor --run-dir /var/lib/plant-monitor/run -- hub:last:hb=hub /home/plantmonitor/plant-monitor/build/plant-hub --data-dir /var/lib/plant-monitor/data -- light:hb=light /home/plantmonitor/plant-monitor/build/plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock -- soil:hb=soil /home/plantmonitor/plant-monitor/build/plant-capture --sensor soil --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock
+   8519    4789 Sun Dec  6 18:15:03 2026 /home/plantmonitor/plant-monitor/build/plant-capture --sensor light --bus 1 --hub-socket /var/lib/plant-monitor/data/hub.sock --heartbeat-fd 3
+== recovery check at 2026-12-06 18:16:27 CST
+-- new light capture lines (non-heartbeat)
+LIVE sensor=light event=hub_sink_open transport=hub-socket mono_ns=181774478711577 path=/var/lib/plant-monitor/data/hub.sock pid=8519 boot_id=3e976986-3435-4727-9f3b-84d7a7cb484c sndbuf_request=4096
+LIVE sensor=light event=sample seq=1 tick=0 phase=MEASURE init=1 valid=1 value=628333 unit=millilux raw_count=754 stage=NONE i2c=OK errno=0 rejected_value=none wall_ns=1796602503708544818 mono_ns=181774660241407 clock_trust=TRUSTED reinit_scheduled=0
+LIVE sensor=light event=hub_connect transport=hub-socket mono_ns=181774660402345 attempt=initial sndbuf_requested=4096 sndbuf_actual=8192
+LIVE sensor=light event=sample seq=2 tick=1 phase=MEASURE init=0 valid=1 value=628333 unit=millilux raw_count=754 stage=NONE i2c=OK errno=0 rejected_value=none wall_ns=1796602513708432860 mono_ns=181784660129866 clock_trust=TRUSTED reinit_scheduled=0
+light samples since restart: 9, not valid: 0
+-- hub lines since kill
+LIVE proc=hub event=conn_open mono_ns=181774660416199 conn=3 fd=7 slot=0 open=2
+LIVE proc=hub event=conn_sensor mono_ns=181774660524845 conn=3 sensor=light first_source_sequence=1
+LIVE proc=hub event=possible_gap mono_ns=181774660524845 sensor=light conn=3 previous_last_source_sequence=17531 first_source_sequence=1
+hub accepted since kill: 11
+-- supervisor non-heartbeat since kill
+LIVE process=supervisor event=child_exit mono_ns=181773473424497 name=light pid=4796 signal=9 core=0 runtime_ns=175309714560794 end=crashed stop_requested=0 hb_valid=17531 hb_malformed=0 hb_partial=0
+LIVE process=supervisor event=restart_scheduled mono_ns=181773473479081 name=light failures=1 delay_ns=1000000000 reset=0
+LIVE process=supervisor event=child_start mono_ns=181774477629804 name=light pid=8519 attempt=2 heartbeat=light first_heartbeat_due_ns=60000000000 due_mono_ns=181834477627044
+LIVE process=supervisor event=heartbeat_first mono_ns=181774478958452 name=light pid=8519 state=OK after_ns=4716518 next_due_mono_ns=181804478937098
+-- recorder latest sample + light proc
+LIVE proc=recorder event=sample mono_ns=181830183514864 sample=2923 realtime_ns=1796602559247933394 hub=present light=present soil=present supervisor=present matched=4 unclassified=0 scan_errors=0
+LIVE proc=recorder event=proc mono_ns=181830183514864 sample=2923 role=light pid=8519 start_ticks=18177447 state=S cpu_ms=0 cpu_pct_x100=none cpu_pct_reason=restarted rss_kb=1540 hwm_kb=1540 fds=6 restarts=1
+LIVE proc=recorder event=counters mono_ns=181830183514864 sample=2923 source=light runs=2 counter_lines=2921 unexpected_resets=0 duplicate_samples=0 missing_values=0 valid=1 sampled=17526 socket_accepted=17526 dropped=0 connects=1 connect_failures=0 resends=0
+
+== post-fault health check at 2026-12-06 19:48:14 CST (read-only)
+uptime since: 2026-12-04 15:45:29
+NRestarts=0 ExecMainPID=4789 ActiveState=active 
+   4789       1 Fri Dec  4 17:33:12 2026 /home/plantmonitor/plant-monitor/build/plant-supervisor --run-dir /va
+   4795    4789 Fri Dec  4 17:33:12 2026 /home/plantmonitor/plant-monitor/build/plant-hub --data-dir /var/lib/
+   4797    4789 Fri Dec  4 17:33:12 2026 /home/plantmonitor/plant-monitor/build/plant-capture --sensor soil --
+   4867       1 Fri Dec  4 17:33:59 2026 /home/plantmonitor/plant-monitor/build/plant-soak-recorder --out-dir 
+   8519    4789 Sun Dec  6 18:15:03 2026 /home/plantmonitor/plant-monitor/build/plant-capture --sensor light -
+-- supervisor non-heartbeat lines after the kill
+LIVE process=supervisor event=child_exit mono_ns=181773473424497 name=light pid=4796 signal=9 core=0 runtime_ns=175309714560794 end=crashed stop_requested=0 hb_valid=1753
+LIVE process=supervisor event=restart_scheduled mono_ns=181773473479081 name=light failures=1 delay_ns=1000000000 reset=0
+LIVE process=supervisor event=child_start mono_ns=181774477629804 name=light pid=8519 attempt=2 heartbeat=light first_heartbeat_due_ns=60000000000 due_mono_ns=18183447762
+LIVE process=supervisor event=heartbeat_first mono_ns=181774478958452 name=light pid=8519 state=OK after_ns=4716518 next_due_mono_ns=181804478937098
+supervisor heartbeats from light pid 8519: 0
+light samples after kill: 560 not_valid=0 not_i2c_ok=0
+  light max gap between samples 10.00 s
+  last: LIVE sensor=light event=sample seq=560 tick=559 phase=MEASURE init=0 valid=1 value=642500 unit=millilux raw_count=771 stage=NONE i2c=OK errno=0 reject
+soil samples after kill: 94 not_valid=0 not_i2c_ok=0
+  soil max gap between samples 60.00 s
+  last: LIVE sensor=soil event=sample seq=3016 tick=18090 phase=MEASURE init=0 valid=1 value=837 unit=raw_counts stage=NONE i2c=OK errno=0 rejected_value=none
+hub after kill: accepted=654 other events:
+    654 event=accepted
+     94 event=advice
+      1 event=conn_open
+      1 event=conn_sensor
+    560 event=heartbeat
+      1 event=possible_gap
+     94 event=store_sync
+recorder samples after kill: 93 not_all_present=0
+recorder whole-run max gap 60.000 s, samples=3015
+LIVE proc=recorder event=proc mono_ns=187350183525480 sample=3015 role=light pid=8519 start_ticks=18177447 state=S cpu_ms=290 cpu_pct_x100=0 rss_kb=1540 hwm_kb=1540 fds=6 restarts=1
+ns=187350183525480 sample=3015 source=light runs=2 counter_lines=3013 unexpected_resets=0 duplicate_samples=0 missing_values=0 valid=1 sampled=18078 socket_accepted=18078 dropped=0 connects=2 connect_failures=0 resends=0
+ns=187350183525480 sample=3015 source=soil runs=1 counter_lines=3014 unexpected_resets=0 duplicate_samples=0 missing_values=0 valid=1 sampled=3014 socket_accepted=3014 dropped=0 connects=1 connect_failures=0 resends=0
+ns=187350183525480 sample=3015 source=hub runs=1 counter_lines=18089 unexpected_resets=0 duplicate_samples=0 missing_values=0 valid=1 light_received=18088 light_accepted=18088 light_rejected=0 light_partial=0 soil_received=3015 soil_accepted=3015 soil_rejected=0 soil_partial=0 unknown_received=0 unknown_rejected=0 unknown_partial=0
+-- correction: supervisor heartbeat lines carry no pid= field, so the 'pid=8519' count above is 0 by format. Recount by name after the kill:
+light heartbeats after restart: 0
+-- correction 2 (2026-12-06 19:48:31 CST): supervisor event=heartbeat lines are the supervisor's own status lines (every 10 s), not per-child; the two 0 counts above are artifacts of the grep. Child heartbeats are not logged one by one. Evidence the light child kept beating: no child_hung after its restart (a child silent >30 s is logged child_hung), and the latest supervisor status line:
+LIVE process=supervisor event=heartbeat mono_ns=187374953126036 running=3 waiting=0 gave_up=0 restarts=1 degraded=0 hangs=0 hang_detection=heartbeat hb_malformed=0
+child_hung lines in supervisor.log (whole run): 0
+recorder TERM sent at 2026-12-06 19:49:16.390887381 CST
+recorder exited by 2026-12-06 19:49:17.414649516 CST
+service stop requested at 2026-12-06 19:50:58.249360346 CST
+service stop returned at 2026-12-06 19:51:05.926678817 CST
+Result=success
+NRestarts=0
+ExecMainStatus=0
+ActiveState=inactive
+report exit=0 at 2026-12-06 19:52:46 CST

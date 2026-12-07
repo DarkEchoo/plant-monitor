@@ -1,0 +1,39 @@
+LIVE report=inputs input=recorder file=/home/plantmonitor/soak-20261204-173359/recorder.log status=ok lines=33190 live=33189 simulated=0 unknown_label=1 unlabeled=0
+LIVE report=inputs input=hub file=/var/lib/plant-monitor/run/hub.log status=ok lines=45293 live=45293 simulated=0 unknown_label=0 unlabeled=0
+LIVE report=inputs input=light file=/var/lib/plant-monitor/run/light.log status=ok lines=39240 live=39240 simulated=0 unknown_label=0 unlabeled=0
+LIVE report=inputs input=soil file=/var/lib/plant-monitor/run/soil.log status=ok lines=24148 live=24148 simulated=0 unknown_label=0 unlabeled=0
+LIVE report=inputs input=store file=/var/lib/plant-monitor/data/plant-0000000000000001.log status=ok records=21127 bad=0 tail_bytes=0
+LIVE report=run boot_id=3e976986-3435-4727-9f3b-84d7a7cb484c start_mono_ns=6510183161200 start_realtime_ns=1796427239231572321 stop=yes stop_mono_ns=187427363620639 stop_realtime_ns=1796608156412037174 stop_reason=signal duration_ns=180917180459439 boot_changed=0 hub_boot=match capture_boot=match uninterrupted=yes
+LIVE report=recorder samples=3017 expected_samples=3017 interval_ns=60000000000 max_spacing_ns=60000122806 spacing_gaps=0 late_lines=0 missed_samples=0 scan_error_samples=0 log_errors=0 log_truncations=0 recorder_errors=0 final_sample=yes
+LIVE report=process role=hub present=3017 missing=0 duplicate=0 zombie=0 stopped=0 unknown=0 restarts=0 instances=1 instances_not_listed=0 missing_periods=0 unreadable_proc_lines=0
+LIVE report=instance role=hub pid=4795 start_ticks=646375 first_mono_ns=6510183399641 last_mono_ns=187427346809835 samples=3017 cpu_ms_first=0 cpu_ms_last=10340 cpu_pct_x100_min=0 cpu_pct_x100_mean=0 cpu_pct_x100_max=5 cpu_pct_samples=3016 rss_kb_first=1484 rss_kb_min=1484 rss_kb_max=1484 rss_kb_last=1484 hwm_kb_max=1484 fds_first=9 fds_max=9 fds_last=9 unreadable_values=0
+LIVE report=process role=light present=3017 missing=0 duplicate=0 zombie=0 stopped=0 unknown=0 restarts=1 instances=2 instances_not_listed=0 missing_periods=0 unreadable_proc_lines=0
+LIVE report=instance role=light pid=4796 start_ticks=646376 first_mono_ns=6510183399641 last_mono_ns=181770183526099 samples=2922 cpu_ms_first=0 cpu_ms_last=10330 cpu_pct_x100_min=0 cpu_pct_x100_mean=0 cpu_pct_x100_max=1 cpu_pct_samples=2921 rss_kb_first=1540 rss_kb_min=1540 rss_kb_max=1540 rss_kb_last=1540 hwm_kb_max=1540 fds_first=6 fds_max=6 fds_last=6 unreadable_values=0
+LIVE report=instance role=light pid=8519 start_ticks=18177447 first_mono_ns=181830183514864 last_mono_ns=187427346809835 samples=95 cpu_ms_first=0 cpu_ms_last=300 cpu_pct_x100_min=0 cpu_pct_x100_mean=0 cpu_pct_x100_max=5 cpu_pct_samples=94 rss_kb_first=1540 rss_kb_min=1540 rss_kb_max=1540 rss_kb_last=1540 hwm_kb_max=1540 fds_first=6 fds_max=6 fds_last=6 unreadable_values=0
+LIVE report=process role=soil present=3017 missing=0 duplicate=0 zombie=0 stopped=0 unknown=0 restarts=0 instances=1 instances_not_listed=0 missing_periods=0 unreadable_proc_lines=0
+LIVE report=instance role=soil pid=4797 start_ticks=646376 first_mono_ns=6510183399641 last_mono_ns=187427346809835 samples=3017 cpu_ms_first=0 cpu_ms_last=3490 cpu_pct_x100_min=0 cpu_pct_x100_mean=0 cpu_pct_x100_max=1 cpu_pct_samples=3016 rss_kb_first=1540 rss_kb_min=1540 rss_kb_max=1540 rss_kb_last=1540 hwm_kb_max=1540 fds_first=6 fds_max=6 fds_last=6 unreadable_values=0
+LIVE report=process role=supervisor present=3017 missing=0 duplicate=0 zombie=0 stopped=0 unknown=0 restarts=0 instances=1 instances_not_listed=0 missing_periods=0 unreadable_proc_lines=0
+LIVE report=instance role=supervisor pid=4789 start_ticks=646365 first_mono_ns=6510183399641 last_mono_ns=187427346809835 samples=3017 cpu_ms_first=60 cpu_ms_last=7970 cpu_pct_x100_min=0 cpu_pct_x100_mean=0 cpu_pct_x100_max=3 cpu_pct_samples=3016 rss_kb_first=1456 rss_kb_min=1456 rss_kb_max=1460 rss_kb_last=1460 hwm_kb_max=1460 fds_first=12 fds_max=12 fds_last=12 unreadable_values=0
+LIVE report=runs program=hub starts=1 exits=1 exit_nonzero=0 no_exit=0
+LIVE report=exit program=hub mono_ns=187536840146685 status=0
+LIVE report=runs program=light starts=2 exits=1 exit_not_stopped=0 no_exit=1
+LIVE report=exit program=light mono_ns=187536828154244 result=STOPPED
+LIVE report=runs program=soil starts=1 exits=1 exit_not_stopped=0 no_exit=0
+LIVE report=exit program=soil mono_ns=187536828149764 result=STOPPED
+LIVE report=storage files=1 records=21127 bad=0 tail_bytes=0 sequence_breaks=0 start_records=1 light_records=18108 soil_records=3018 simulated_records=0
+LIVE report=recovery events=1 not_ok=0 last_skipped_records=0 store_bad_records=0 skipped_match=yes removed_bytes_total=0
+LIVE report=recovery_event mono_ns=6463763440351 result=OK valid_records=0 skipped_records=0 removed_bytes=0 next_sequence=1
+LIVE report=readings sensor=light interval_ns=10000000000 planned=18092 attempts=18108 sample_lines=18108 sample_seq_gaps=0 capture_runs=2 stored=18108 stored_valid=18108 stored_invalid=0 matched=18108 mismatched=0 sampled_not_stored=0 lost=0 unknown=0 stored_without_sample=0 sample_no_time=0 stored_no_time=0 hub_drops=0 hub_accepted_lines=18108 hub_rejected_lines=0
+LIVE report=losses sensor=light detected_gaps=0 detected_missing=0 possible_capture_restarts=1 possible_hub_restarts=0 possible_gap_lines=1 time_gaps=0 time_gap_missing_estimate=0 unknown_start_ns=0 unknown_end_ns=0
+LIVE report=readings sensor=soil interval_ns=60000000000 planned=3016 attempts=3018 sample_lines=3018 sample_seq_gaps=0 capture_runs=1 stored=3018 stored_valid=3018 stored_invalid=0 matched=3018 mismatched=0 sampled_not_stored=0 lost=0 unknown=0 stored_without_sample=0 sample_no_time=0 stored_no_time=0 hub_drops=0 hub_accepted_lines=3018 hub_rejected_lines=0
+LIVE report=losses sensor=soil detected_gaps=0 detected_missing=0 possible_capture_restarts=0 possible_hub_restarts=0 possible_gap_lines=0 time_gaps=0 time_gap_missing_estimate=0 unknown_start_ns=0 unknown_end_ns=0
+LIVE report=latency sensor=light status=ok measured=18108 no_time=0 no_sync=0 min_ns=2176284780 p50_ns=29016021087 p95_ns=58841463930 max_ns=59015758150 mean_ns=33815753481
+LIVE report=latency sensor=soil status=ok measured=3018 no_time=0 no_sync=0 min_ns=53067487682 p50_ns=59012198498 p95_ns=59018267921 max_ns=59120350149 mean_ns=59010489943
+LIVE report=counts source=hub counters_valid=1 unexpected_resets=0 duplicate_samples=0 unlabeled_lines=0
+LIVE report=counts source=light counters_valid=1 unexpected_resets=0 duplicate_samples=0 unlabeled_lines=0
+LIVE report=counts source=soil counters_valid=1 unexpected_resets=0 duplicate_samples=0 unlabeled_lines=0
+LIVE report=cross_check sensor=light hub_accepted_lines=18108 stored=18108 match=yes
+LIVE report=cross_check sensor=soil hub_accepted_lines=3018 stored=3018 match=yes
+LIVE report=finding code=process_restart role=light count=1
+LIVE report=finding code=run_without_exit program=light count=1
+LIVE report=summary findings=2
