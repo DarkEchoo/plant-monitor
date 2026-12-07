@@ -1,0 +1,10 @@
+ffcb3afa2da6bbb6b9272dd3fab260436c9a7ffb507d26e11d78ace81dd21421  /var/lib/plant-monitor/run/hub.log
+16c0da759d74370be819ae1f72e3dc25cf1394dad43e04a7a36f40603a454ee2  /var/lib/plant-monitor/run/light.log
+ba519adf4835419d312d8b80680b482fb628dd341458f1bb129836c59ecef8d1  /var/lib/plant-monitor/run/soil.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /var/lib/plant-monitor/run/supervisor.lock
+0de4025785911f0316c545f523edeea93599e5df031784b6ef543af5e8816f3a  /var/lib/plant-monitor/run/supervisor.log
+f6db6d104b361d3d64c97d40d78b0bf8dc765ee836424b878974a87a0d7748fa  /var/lib/plant-monitor/run/supervisor.state
+bad3af09b685df004bb25a32f2dafefa640e7c40666dadb3f3ad9c41c5f4104c  /var/lib/plant-monitor/data/plant-0000000000000001.log
+71d82fba41f0d3de47b2749a746f198262650cad991a4ae78025ece8243b6909  /home/plantmonitor/soak-20261204-173359/recorder.log
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /home/plantmonitor/soak-20261204-173359.stdout
+227af1c1fc5f8fb7f24c1c8d49cb6e199acf19955a9c011c548cba09f745fd8e  /home/plantmonitor/soak-20261204-173359-report.txt
