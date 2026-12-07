@@ -61,6 +61,8 @@ demonstration must use live sensors.
 - `docs/hardware-plan.md` - wiring plan
 - `docs/problem-memo.md` - M1 problem-memo draft
 - `docs/design.md` - M2 design-document outline
+- `EVALUATION.md` - M5 evaluation: timing, CPU and memory, faults, mechanism comparisons
+- `tools/eval/` - read-only scripts that reproduce the evaluation's numbers
 - `transcripts/` - raw per-partner Claude Code `.jsonl` copies
 - `promptlogs/` - one `PROMPTLOG.md` per partner
 
