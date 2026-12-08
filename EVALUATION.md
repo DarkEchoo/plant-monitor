@@ -11,9 +11,14 @@ evidence file. Two runs give most of the numbers:
 | **Soak** | 2026-12-04 17:33 to 12-06 19:51 | The installed systemd service, about 50 h, no reboot. Official window: the recorder's first 48 h (Dec 4 17:33:59 to Dec 6 17:33:59). One fault injected **after** that window. | [`docs/reviews/M4-48h-soak-pi-results.md`](docs/reviews/M4-48h-soak-pi-results.md), report and fault note in [`docs/reviews/M4-48h-soak-evidence/`](docs/reviews/M4-48h-soak-evidence/) |
 | **Loaded test** | 2026-12-07 14:35 to 16:44 | The same programs and binaries, started by hand under `plant-supervisor` in `~/loadtest-20261207-143459`. Load: 4 × `timeout 1800 yes > /dev/null` from 14:36:25, four processes for the four cores (not pinned; `vmstat` shows 0 % idle). The service stayed stopped and disabled. | Raw folder on the Pi and Michael's Mac, and in the M5 evidence bundle (`MANIFEST.sha256`, 21 files) |
 
-Both runs used the same binaries in `~/plant-monitor/build`, built by
-`make` at `c8bb869` on 2026-12-04, whose `src/`, `include/` and `Makefile`
-equal `v0.1.0`'s ([`M4-systemd-reboot-wifi-pi-results.md`](docs/reviews/M4-systemd-reboot-wifi-pi-results.md)).
+The binaries in `~/plant-monitor/build` were built by `make` at `c8bb869`
+on 2026-12-04, whose `src/`, `include/` and `Makefile` equal `v0.1.0`'s
+(dates read on the Pi for [`M4-systemd-reboot-wifi-pi-results.md`](docs/reviews/M4-systemd-reboot-wifi-pi-results.md)),
+and the soak used them without a rebuild
+([`M4-48h-soak-pi-results.md`](docs/reviews/M4-48h-soak-pi-results.md)).
+That the loaded test ran the same binaries is inferred: its precheck
+confirmed a clean `v0.1.0` checkout and that the programs it started from
+`~/plant-monitor/build` were executable, but did not check their dates.
 No binary hashes were recorded. `src/`, `include/`, `Makefile` and
 `deploy/` are unchanged since `v0.1.0`. **No pass/fail limits were set
 before either run** (the `TODO(team)` in `docs/design.md`, "Evaluation
@@ -122,10 +127,14 @@ In both runs the hub's `accepted` count equals the stored count, with 0
 rejected, 0 dropped by the captures, 0 bad records and 0 sequence breaks.
 Inside the soak's 48 h window there were 0 restarts of any process.
 
-**Duplicated readings: none, in both runs.** The report found 0 duplicate
-samples (`duplicate_samples=0` for the hub and both captures), and every
-stored record matched exactly one capture sample: `matched` equals
-`stored`, with 0 `mismatched` and 0 `stored_without_sample`. Measured.
+**Duplicated readings: none, in both runs.** The report joins capture
+samples and stored records in time order. Every stored record matched
+exactly one sample (`matched` = `stored` = `sample_lines`), with 0
+`mismatched` and 0 `stored_without_sample`; a second stored copy of a
+reading would be counted in `stored_without_sample`. Each capture run's
+sequence numbers had no gaps (`sample_seq_gaps=0`). Measured. The report's
+`duplicate_samples=0` is a different check: the recorder never saw a second
+hub or capture process that could write the same log.
 
 **Sample-to-storage latency** (record time to the `fdatasync` that stored
 it) is set by the 59 s batch timer, not by load. Light: p50 29.0 s, p95
@@ -135,7 +144,9 @@ from `LOAD_FROM` to `LOAD_TO`, n = 177), p50 28.8 s, p95 58.8 s, max
 p50 28.9 s, p95 58.8 s, max 59.0 s (n = 776). Soil's p50 is 59.0 s in all
 three. The soak and whole-run values are `plant-soak-report`'s; the
 loaded window's come from `tools/eval/latency-window.sh`, which gives the
-report's values exactly for both whole runs.
+report's values exactly for both whole runs. Its join is exact only with
+one hub start and no dropped readings, which held in both runs, and it
+found no latency over 60 s (which it would leave out as implausible).
 
 **Daily light at one location.** Each advice line from the hub logs the
 light total of the last 24 complete hours (`light_mlx_hours_24h`, by the
@@ -147,7 +158,8 @@ back-to-back periods, each about 16:45 to 16:45 CST:
 | Dec 4–5 | 3,101 lux-hours | 96 % (the hub started at 17:33) | 0 |
 | Dec 5–6 | 4,667 lux-hours | 99 % | 0 |
 
-The second day measured 51 % more light. These totals are measured
+The second day measured 51 % more light, though the first was covered for
+96 % of its hours and the second for 99 %. These totals are measured
 (LIVE), but two days are too few to judge consistency, and we cannot say
 why they differ: the weather and room lighting were not recorded, and the
 soak results do not record whether the sensor was moved.

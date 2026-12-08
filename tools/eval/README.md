@@ -15,26 +15,35 @@ every result line starts with the data label of the lines it used: `LIVE`,
 | `capture-timing.sh RUN_DIR [FROM TO)` | `light.log` and `soil.log` from `plant-capture` | Wake-up delay (`mono_ns − scheduled_mono_ns` on heartbeat lines, tick 0 left out) and spacing between samples of one run, per sensor. Optional monotonic window, end **exclusive** |
 | `cpu-window.sh RECORDER_LOG [FROM TO]` | `recorder.log` from `plant-soak-recorder` | Per process: CPU time and CPU % of one core between the first and last sample in the window, RSS min/max, open FDs. Window end inclusive |
 | `flush-timing.sh HUB_LOG` | `hub.log` from `plant-hub` | For batches flushed by the 59 s timer: `store_sync` time − first record's `accepted` time − 59 s. An upper bound on `write` + `fdatasync` (it also spans the hub's wake-up and any socket reads in that loop pass) |
-| `latency-window.sh RUN_DIR [FROM TO)` | `hub.log`, `light.log` and `soil.log` | Sample-to-storage latency per sensor for readings whose capture `mono_ns` is in the window (end **exclusive**): the `store_sync` time that covers the reading − its sample time. Uses the hub's `accepted` lines, not the storage file, so it equals `plant-soak-report` only when every accepted reading was stored; without a window it gives the report's values exactly for both runs |
+| `latency-window.sh RUN_DIR [FROM TO)` | `hub.log`, `light.log` and `soil.log` | Sample-to-storage latency per sensor for readings whose capture `mono_ns` is in the window (end **exclusive**): the `store_sync` time that covers the reading − its sample time. Uses the hub's `accepted` lines, not the storage file. The join is exact only with one hub start and no capture `hub_drop` line (both counted on its summary line); a latency over 60 s cannot be a correct match and is counted as `implausible_over_60s` and left out. Without a window it gives `plant-soak-report`'s values exactly for both runs |
 | `rss-plot.sh RECORDER_LOG` | `recorder.log` | The SVG of each process's RSS. Fails if light and soil RSS ever differ, since it draws them as one line. Its text and axes are written for the Dec 4-6 soak: it fails if the data do not match them |
 
 ## Reproducing `EVALUATION.md`
 
 The raw logs are not in git. They are on the Pi and on Michael's Mac
 (`~/CS370/plant-monitor-evidence/`), each with a checksum manifest: check it
-first. The loaded test's `MANIFEST.sha256` uses relative paths
-(`cd $LT && shasum -a 256 -c MANIFEST.sha256`). The soak manifest lists
-absolute Pi paths, so on a copy, rewrite them first (10 OK expected):
+first. Run every command below from the repository's top folder; the
+checks use subshells, so they do not change the folder. The loaded test's
+`MANIFEST.sha256` uses relative paths (21 OK expected). The soak manifest
+lists absolute Pi paths, so on a copy, rewrite them first (10 OK expected).
 
-```sh
-cd $SO && sed -e 's#  /var/lib/plant-monitor/#  var-lib-plant-monitor/#' \
-    -e 's#  /home/plantmonitor/#  home/#' \
-    home/plant-monitor-evidence/manifest-soak-20261204-173359.sha256 | shasum -a 256 -c -
-```
+The M5 evidence bundle holds the loaded-test folder, the soak's
+`recorder.log` (at the bundle's `soak-20261204-173359/recorder.log`) and the
+reboot and Wi-Fi evidence. From it, every loaded-test command and the soak
+CPU and figure commands can be rerun. The soak's `capture-timing.sh` and
+`flush-timing.sh` rows and the daily light lines need the soak's
+`hub.log`, `light.log` and `soil.log`, which are only on the Pi and
+Michael's Mac.
 
 ```sh
 SO=~/CS370/plant-monitor-evidence/soak-20261204-173359
 LT=~/CS370/plant-monitor-evidence/loadtest-20261207-143459
+
+# Checksums
+( cd "$LT" && shasum -a 256 -c MANIFEST.sha256 )
+( cd "$SO" && sed -e 's#  /var/lib/plant-monitor/#  var-lib-plant-monitor/#' \
+    -e 's#  /home/plantmonitor/#  home/#' \
+    home/plant-monitor-evidence/manifest-soak-20261204-173359.sha256 | shasum -a 256 -c - )
 
 # Section 1: soak 48 h window (recorder start_mono_ns + 48 h)
 tools/eval/capture-timing.sh $SO/var-lib-plant-monitor/run 6510183161200 179310183161200

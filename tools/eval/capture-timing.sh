@@ -8,8 +8,10 @@
 # Optional window: heartbeats whose scheduled_mono_ns, and samples whose
 # mono_ns, is in [FROM, TO).
 # Lines with a missing or non-numeric field are counted as malformed and
-# never used; samples with mono_ns=none are counted as no_clock. Both
-# counts cover the whole log, since such a line cannot be placed in the window.
+# never used; samples with mono_ns=none are counted as no_clock. A line
+# that cannot be placed in the window is counted over the whole log: a
+# heartbeat without a numeric tick or scheduled_mono_ns, and any such
+# sample. A heartbeat with a schedule is counted only inside the window.
 # Percentiles: nearest rank, rank = ceil(p * n / 100) on the sorted values.
 # Every result line starts with the data label of the lines it used:
 # LIVE, SIMULATED, MIXED (both) or UNLABELED (CLAUDE.md: label all output).
