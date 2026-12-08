@@ -91,7 +91,7 @@ plant monitor, on branch `cockpit-dashboard` (based on `2ac298a`).
 
 **Still pending:** Michael's confirmation (item 1), and the Pi checks (`MODE=system` with `STORAGE_DUMP` set to the unit's binary, the browser, and timing, including dump duration and `seq` advancing during a dump).
 
-## Round 3: Pi sandbox check, `RestrictAddressFamilies=none` refused (2026-12-08)
+## Round 3: Pi sandbox check, `RestrictAddressFamilies=none` refused (2026-12-07)
 
 **What happened on the Pi** (Debian 13, systemd 257, `MODE=system`, from a separate checkout of `e3ee037`, against the unit's own `storage-dump`; Jesse ran it):
 - Setup checks passed: `~/plant-monitor` at `v0.1.0` with no local changes; the product unit disabled and inactive; the service's `storage-dump` (SHA-256 `87f9bf44…03f3`) byte-identical to a fresh build from the same sources.
@@ -104,7 +104,7 @@ plant monitor, on branch `cockpit-dashboard` (based on `2ac298a`).
 - `systemctl show` prints `RestrictAddressFamilies=` (empty) for `none`, the same as no restriction, so only behaviour proves it.
 - An allow-list `AF_UNIX` followed by `~AF_UNIX` also works transiently. It was **not** used, because `systemd.exec(5)` does not document how those two assignments combine.
 
-**Which restriction blocked socket creation in the Pi run:** not `RestrictAddressFamilies=`, because it was never applied. The socket probes were blocked by `SystemCallFilter=~@network-io` (`socket`, `connect` and `socketpair` are in that group), returning the unit's `SystemCallErrorNumber=EPERM` (errno 1). Pending: Jesse to confirm `errno=1` on those lines in the saved Pi output.
+**Which restriction blocked socket creation in the Pi run:** not `RestrictAddressFamilies=`, because it was never applied. The socket probes were blocked by `SystemCallFilter=~@network-io` (`socket`, `connect` and `socketpair` are in that group), returning the unit's `SystemCallErrorNumber=EPERM` (errno 1). This conclusion rests on the setting being refused and on the local reproduction (errno 1 with the full sandbox); the errno values in Jesse's saved output from that first Pi run were not reviewed.
 
 **Fix (test only; the unit file is unchanged and keeps the documented `RestrictAddressFamilies=none`):**
 - `sandbox_check.sh` now applies the sandbox from temporary unit files generated from the deployed unit, in `$XDG_RUNTIME_DIR/systemd/user` (user mode) or `/run/systemd/system` (system mode).
@@ -130,4 +130,33 @@ A second review pass confirmed all eight items and found four more nits, also fi
 - **Path guard:** it accepts a normal path and rejects paths containing space, `$`, `&`, `#`, `%`, `'` and `;`.
 - `make interface-test`: lint OK, Python 27/27, Node 16/16. `systemd-analyze verify` on the deployed unit: exit 0. `make test`: exit 0.
 
-**Pending:** the `MODE=system` rerun on the Pi from the new commit.
+**Pi rerun:** done at `6cef52f`; see round 4.
+
+## Round 4: Pi rerun at `6cef52f` and preservation check (2026-12-07)
+
+**Source of these results:** Jesse ran both checks on the Pi (Debian 13, systemd 257) and reported the outcomes below. The raw logs stay on the Pi (`~/pm-pr41-sandbox-6cef52f-*.txt`, `~/pm-pr41-step4-*.txt`, `~/pm-pr41-rununits-*.txt`); the agent did not see them. What each "passed" means is defined by the checks listed here, not by inspection of the logs.
+
+**Sandbox check:** `STORAGE_DUMP=/home/plantmonitor/plant-monitor/build/storage-dump MODE=system bash tests/interface/sandbox_check.sh`, from a separate checkout at `6cef52ffe27abd5db7af63e022f1fe3934b0bec0`. Jesse reported that it passed. The preservation script (below) also re-checked the saved output and found:
+- exactly one `== mode=system, systemd …` line and the service binary's SHA-256 `87f9bf44…03f3`;
+- no `NOT TESTED` and no `FAIL` line, so every unit setting was applied, including `PrivatePIDs=`, the empty `CapabilityBoundingSet=` and `RestrictAddressFamilies=none`;
+- 4 `deny:af_* BLOCKED errno=97` lines (the address-family layer on its own);
+- 3 units with `Result=success ExecMainStatus=0` (af, exporter, probe);
+- 13 `deny:` lines BLOCKED, none ALLOWED, and 2 `need:` lines ALLOWED;
+- the last line `sandbox_check: OK (mode=system; every unit setting applied)`.
+
+**Preservation check** (a read-only script kept outside Git; it compares against the baseline taken before the Pi checks and never rewrites it). Jesse reported `RESULT: 0 failed check(s)` and exit 0. Its checks:
+- `~/plant-monitor` at `v0.1.0` with no local changes;
+- `plant-monitor@plantmonitor.service` disabled and inactive, no `plant-` processes;
+- `storage-dump` SHA-256 unchanged;
+- mode, owner, group, size and mtime of every file under `/var/lib/plant-monitor` and the soak folders identical to the baseline;
+- every entry of `manifest-soak-20261204-173359.sha256` (from `6ab52c0`) re-hashed with `noatime` reads and matching;
+- no `pm-sandbox-check` unit files or loaded units, and no temporary folders;
+- the checkout used was `6cef52f`.
+
+**Correction (`run-*` units):** the script also printed, for information, a count of 5 loaded units matching `run-*`, which the agent had labelled "transient run-* units". That label was wrong: the pattern matches every unit type. Jesse's read-only inspection showed all 5 are mount units for folders under `/run`, with no `run-*` services (the kind `systemd-run` creates) and no sandbox units. They are not test leftovers, and nothing was stopped or removed. The script's label was corrected.
+
+**Code tested:** the PR's code at `6cef52f`. The commit adding this round changes only this record and the PROMPTLOG, so no test was rerun for it.
+
+**Now verified** from the round 1 "not verified" list: the `MODE=system` check under systemd 257, including `PrivatePIDs=`, `RestrictAddressFamilies=none` and the empty `CapabilityBoundingSet=`.
+
+**Still not verified (after Michael's approval and the merge):** the page in Cockpit (CSP, module loading, D-Bus `Properties.GetAll` as a non-admin viewer); first-heartbeat, catch-up and dump timing, and memory under the unit's limits; the Tailscale grant and listener addresses; and that the soak manifest still verifies after installation. Michael's confirmation of the Tailscale-only exception is also still open.
