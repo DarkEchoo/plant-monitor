@@ -134,12 +134,31 @@ export function formatWallNs(wallNs) {
     return new Date(ms).toISOString();
 }
 
-/* snapshotFreshness: is the exporter still writing? (browser clock only) */
-export function snapshotFreshness(lastChangeMs, nowMs) {
-    if (typeof lastChangeMs !== "number")
-        return { state: "UNKNOWN", ageS: null };
+/*
+ * snapshotFreshness: is the exporter still writing? (browser clock only)
+ * lastChangeMs is when this page saw `seq` CHANGE; the first snapshot read
+ * proves nothing (a hung exporter leaves its last file behind), so until a
+ * change is seen the state is UNKNOWN, and STALE once SNAPSHOT_STALE_MS has
+ * passed since firstReadMs without any change.
+ */
+export function snapshotFreshness(lastChangeMs, nowMs, firstReadMs) {
+    if (typeof lastChangeMs !== "number") {
+        if (typeof firstReadMs === "number" && nowMs - firstReadMs > SNAPSHOT_STALE_MS)
+            return { state: "STALE", ageS: null, reason: "no update seen since the page opened" };
+        return { state: "UNKNOWN", ageS: null, reason: "waiting to see the exporter update" };
+    }
     const ageS = (nowMs - lastChangeMs) / 1000;
-    return { state: nowMs - lastChangeMs > SNAPSHOT_STALE_MS ? "STALE" : "CURRENT", ageS };
+    return { state: nowMs - lastChangeMs > SNAPSHOT_STALE_MS ? "STALE" : "CURRENT", ageS, reason: null };
+}
+
+/*
+ * observeSeq: page state after one snapshot read. Only a change of `seq`
+ * after the first read sets lastChangeMs.
+ */
+export function observeSeq(st, seq, nowMs) {
+    if (st.firstReadMs === null) return { ...st, firstReadMs: nowMs, lastSeq: seq };
+    if (seq === st.lastSeq) return st;
+    return { ...st, lastSeq: seq, lastChangeMs: nowMs };
 }
 
 /*

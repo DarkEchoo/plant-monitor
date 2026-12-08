@@ -17,6 +17,7 @@ Exit status: 0 after SIGTERM/SIGINT, 1 if the snapshot cannot be written,
 
 import argparse
 import collections
+import errno
 import glob
 import json
 import os
@@ -25,6 +26,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 SCHEMA_VERSION = 1
@@ -353,6 +355,12 @@ def take_capture(d, event, label, f):
         d[event] = dict(f, label=label_class(label))
 
 
+# storage-dump processes given up on (deadline or stop). They cannot be
+# killed (the sandbox forbids signals); while one is alive no new dump
+# starts, so at most one is ever left over. poll() reaps it when it ends.
+_ABANDONED = []
+
+
 def run_storage_dump(dump_bin, data_dir, should_stop=lambda: False):
     """run_storage_dump: summary and last records of each storage file.
 
@@ -363,6 +371,13 @@ def run_storage_dump(dump_bin, data_dir, should_stop=lambda: False):
     forbids it): a run past its deadline is abandoned (pipes closed, so its
     next write fails) and reported as timed out.
     """
+    _ABANDONED[:] = [p for p in _ABANDONED if p.poll() is None]  # reap
+    if _ABANDONED:
+        err = ("previous storage-dump still running (pid "
+               + ",".join(str(p.pid) for p in _ABANDONED) + "); not started")
+        note_error("storage_dump", err)
+        return {"files": [], "error": err, "skipped_files": 0,
+                "ran_mono_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC)}
     try:
         files = sorted(os.path.join(data_dir, n) for n in os.listdir(data_dir)
                        if n.startswith("plant-") and n.endswith(".log"))
@@ -435,12 +450,15 @@ def dump_one(dump_bin, path, run_started, should_stop):
                                raw.decode("utf-8", "replace")[:LINE_CAP_CHARS])
     proc.stdout.close()
     proc.stderr.close()
+    if entry["error"] is not None and proc.poll() is None:
+        _ABANDONED.append(proc)
     if entry["error"] is None:
         try:
             entry["exit_status"] = proc.wait(
                 timeout=max(0.1, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             entry["error"] = "timeout"
+            _ABANDONED.append(proc)
     if entry["error"]:
         note_error("storage_dump", f"{os.path.basename(path)}: {entry['error']}")
     else:
@@ -450,6 +468,64 @@ def dump_one(dump_bin, path, run_started, should_stop):
     entry["records_tail"] = list(tail)
     entry["duration_s"] = round(time.monotonic() - started, 3)
     return entry
+
+
+class DumpWorker:
+    """DumpWorker: runs storage-dump in a background thread.
+
+    A slow dump (up to DUMP_TOTAL_DEADLINE_S) must never delay a snapshot:
+    the main loop keeps writing snapshots with the last completed result
+    and a `running` flag.
+    """
+
+    def __init__(self, dump_bin, data_dir, should_stop):
+        """__init__: nothing runs until start()."""
+        self.dump_bin, self.data_dir = dump_bin, data_dir
+        self.should_stop = should_stop
+        self.lock = threading.Lock()
+        self.thread = None
+        self.result = None
+        self.started_mono_ns = None
+
+    def running(self):
+        """running: is a dump in progress?"""
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self):
+        """start: begin one dump unless one is already running."""
+        if self.running():
+            return False
+        self.started_mono_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        self.thread = threading.Thread(target=self.run, name="storage-dump",
+                                       daemon=True)
+        self.thread.start()
+        return True
+
+    def run(self):
+        """run: the thread body; any failure becomes an error result."""
+        try:
+            res = run_storage_dump(self.dump_bin, self.data_dir,
+                                   self.should_stop)
+        except Exception as e:      # never let the thread die silently
+            res = {"files": [], "error": f"exporter error: {e!r}",
+                   "skipped_files": 0, "ran_mono_ns":
+                   time.clock_gettime_ns(time.CLOCK_MONOTONIC)}
+            note_error("storage_dump", res["error"])
+        with self.lock:
+            self.result = res
+
+    def view(self):
+        """view: the last completed result plus the running state."""
+        with self.lock:
+            res = dict(self.result) if self.result else {"files": None}
+        res["running"] = self.running()
+        res["started_mono_ns"] = self.started_mono_ns
+        return res
+
+    def join(self, timeout_s):
+        """join: wait for the thread (it checks should_stop every second)."""
+        if self.thread is not None:
+            self.thread.join(timeout_s)
 
 
 def take_dump_line(entry, tail, line):
@@ -476,29 +552,45 @@ def read_small(path, cap):
 
 
 def mtime_or_none(path):
-    """mtime_or_none: a file's mtime, or None if it vanished meanwhile."""
+    """mtime_or_none: a file's mtime, or None (non-ENOENT errors logged)."""
     try:
+        note_error(f"stat:{os.path.basename(path)}", None)
         return int(os.stat(path).st_mtime)
-    except OSError:
+    except OSError as e:
+        if e.errno != errno.ENOENT:     # vanished meanwhile: not an error
+            note_error(f"stat:{os.path.basename(path)}",
+                       f"{e.strerror} (errno {e.errno})")
         return None
 
 
 def soak_results(home):
     """soak_results: soak folders and the newest few report files."""
-    dirs = sorted(os.path.basename(p) for p in
-                  glob.glob(os.path.join(home, "soak-*")) if os.path.isdir(p))
-    reports = []
-    paths = glob.glob(os.path.join(home, "soak-*-report.txt"))
+    try:
+        with os.scandir(home) as it:
+            entries = [(e.name, e.is_dir(follow_symlinks=False))
+                       for e in it if e.name.startswith("soak-")]
+        note_error("soak_list", None)
+    except OSError as e:
+        err = f"list {home}: {e.strerror} (errno {e.errno})"
+        note_error("soak_list", err)
+        return {"folders": [], "reports": [], "error": err}
+    dirs = sorted(name for name, is_dir in entries if is_dir)
+    paths = [os.path.join(home, name) for name, is_dir in entries
+             if not is_dir and name.endswith("-report.txt")]
     paths.sort(key=lambda p: mtime_or_none(p) or 0, reverse=True)
+    reports = []
     for path in paths[:REPORTS_MAX]:
         text, err = read_small(path, REPORT_CAP_BYTES)
-        if err and err != "truncated":
-            note_error(f"report:{os.path.basename(path)}", err)
+        key = f"report:{os.path.basename(path)}"
+        note_error(key, err if err and err != "truncated" else None)
         stderr_path = path[:-len(".txt")] + ".stderr"
         try:
             stderr_size = os.stat(stderr_path).st_size
-        except OSError:
-            stderr_size = None
+            note_error(key + ".stderr", None)
+        except OSError as e:
+            stderr_size = None          # None = no stderr file, or error
+            if e.errno != errno.ENOENT:
+                note_error(key + ".stderr", f"{e.strerror} (errno {e.errno})")
         lines = text.splitlines() if text else []
         summary = next((parse_line(x)[1] for x in reversed(lines)
                         if "report=summary" in x), None)
@@ -506,7 +598,7 @@ def soak_results(home):
                         "lines": lines, "summary": summary,
                         "stderr_bytes": stderr_size,
                         "mtime": mtime_or_none(path)})
-    return {"folders": dirs, "reports": reports}
+    return {"folders": dirs, "reports": reports, "error": None}
 
 
 def system_status(paths):
@@ -629,7 +721,7 @@ def trim_everything(snap):
     """
     for r in snap["soak"]["reports"]:
         r["lines"] = []
-    for f in (snap["storage"] or {}).get("files", []):
+    for f in (snap["storage"] or {}).get("files") or []:
         f["records_tail"] = []
     snap["timeline"] = snap["timeline"][-10:]
 
@@ -702,7 +794,9 @@ def main(argv=None):
     followers = [LogFollower(name, os.path.join(args.run_dir, name + ".log"),
                              timeline)
                  for name in ("supervisor", "hub", "light", "soil")]
-    storage, next_dump, seq = None, 0.0, 0
+    worker = DumpWorker(args.storage_dump, args.data_dir,
+                        lambda: stop["signal"] is not None)
+    next_dump, seq = 0.0, 0
     next_heartbeat = 0.0
     log_event("UNKNOWN", "start", interval_s=args.interval_s,
               out=args.out, pid=os.getpid())
@@ -719,12 +813,12 @@ def main(argv=None):
             f.poll()
             note_error(f"log:{f.source}", f.error)
         now = time.monotonic()
-        if now >= next_dump:
-            storage = run_storage_dump(args.storage_dump, args.data_dir,
-                                       lambda: stop["signal"] is not None)
+        if now >= next_dump and worker.start():   # never blocks the tick
             next_dump = now + args.storage_interval_s
+        if args.once:
+            worker.join(None)       # tests: one complete snapshot
         seq += 1
-        text = build_snapshot(args, followers, timeline, storage,
+        text = build_snapshot(args, followers, timeline, worker.view(),
                               soak_results(args.home), seq)
         label = overall_label(followers)
         try:
@@ -741,6 +835,7 @@ def main(argv=None):
             next_tick = time.monotonic()
             delay = 0
         time.sleep(delay)
+    worker.join(3 * DUMP_POLL_S)
     log_event(overall_label(followers), "exit", status=0,
               signal=stop["signal"] or "none")
     return 0

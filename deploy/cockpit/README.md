@@ -10,6 +10,12 @@ with this absent, stopped or broken, and with networking disconnected.
 Jesse, who recorded it):** Cockpit on the Pi is reachable only over the
 team's private Tailscale tailnet (and loopback).
 
+**Status: Michael's written confirmation is pending on PR #41.** He will
+confirm what he agreed to before this merges. Two questions are open for
+the team:
+- whether the exception belongs in `CLAUDE.md` itself (it is not edited here);
+- whether to show it to the instructor, since it bends a hard constraint.
+
 - This is an **explicit project exception** to the "A future LAN-only
   interface is permitted" wording in `CLAUDE.md`. A tailnet is private, but
   it is not LAN-only: Tailscale's coordination traffic crosses the internet.
@@ -55,10 +61,12 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - Per-child heartbeat age is not logged by the supervisor. The page shows the age of each program's last log line instead.
   - If the supervisor is killed without writing `supervisor_exit`, its children still show their last logged state; the systemd unit state in the header is then the reliable signal.
   - The timeline is sorted by `mono_ns`, which is only comparable within one boot.
+  - **A hung `storage-dump` cannot be killed.** The sandbox forbids signals, so a dump past its limit is abandoned: its pipes are closed and it stays alive until it exits or the service stops. While one is alive, no new dump starts and the page shows the error, so at most one is left over (it counts against `TasksMax=8`). It is reaped as soon as it ends.
+  - The page shows readings as CURRENT only after it has seen the snapshot's `seq` change. When it opens, readings are UNKNOWN for up to one exporter tick (5 s), and become STALE if no change is seen within 15 s.
 - **Cost limits:**
   - The exporter polls every 5 s and reads at most 1 MiB per log per tick. On a WSL desktop, catching up a copy of the 29 MB soak logs took 12 ticks and 14 MiB of memory; this has **not** been measured on the Pi yet.
   - It keeps at most 200 lines per log and 50 timeline events. The 512 KiB snapshot cap is enforced by trimming in steps (log lines, then report text, then storage tails).
-  - `storage-dump` runs every 5 min on the 8 newest storage files, with a 30 s limit per file and 60 s per run. It waits for output with `select()`, so a silent hang is caught, and a stop request is noticed within 1 s. A dump past its limit is abandoned, not killed (the sandbox forbids signals).
+  - `storage-dump` runs every 5 min on the 8 newest storage files, **in a background thread**, so a slow dump never delays a snapshot (the page shows "running" and the previous result). Each dump has a 30 s limit per file and 60 s per run. It waits for output with `select()`, so a silent hang is caught, and a stop request is noticed within 1 s.
   - The startup heartbeat is logged before the first tick's work, and the first `storage-dump` waits for the second tick. Read, list and `/proc` failures go to the journal when they start, change or clear.
   - Service limits: `Nice=19`, idle I/O class, `CPUQuota=5%`, `MemoryMax=64M`.
   - The page reads only while visible, and skips a tick while a read is still running.
@@ -114,10 +122,10 @@ The product checkout `~/plant-monitor` stays at `v0.1.0` and is never
 rebuilt. `plant-monitor@.service`, its permissions and
 `/var/lib/plant-monitor` (the soak evidence) are not changed.
 
-1. **Check the sandbox on the Pi first.** This needs sudo and leaves nothing installed:
+1. **Check the sandbox on the Pi first.** This needs sudo and leaves nothing installed. Use the exact `storage-dump` binary the unit will run (`ExecStart=… --storage-dump /home/%i/plant-monitor/build/storage-dump`), so its output format is checked too:
    ```sh
    git clone <repo> ~/plant-monitor-dashboard && cd ~/plant-monitor-dashboard && git checkout <reviewed commit>
-   make build/storage-dump && MODE=system bash tests/interface/sandbox_check.sh
+   STORAGE_DUMP=/home/<product-user>/plant-monitor/build/storage-dump MODE=system bash tests/interface/sandbox_check.sh
    ```
 2. **Listen address before the package.** Stop if Tailscale has no
    address: an empty address would become `ListenStream=:9090`, which listens
@@ -161,9 +169,12 @@ rebuilt. `plant-monitor@.service`, its permissions and
 - Stopping the exporter or Cockpit leaves `plant-monitor@` untouched.
 - `sha256sum -c` of the soak manifest still passes.
 
-Also measure on the Pi: the time from the exporter's `start` line to its
-first `heartbeat` (must be under 60 s), its catch-up time on the soak logs
-under `CPUQuota=5%`, and its peak memory (`systemctl status`).
+Also measure on the Pi:
+- the time from the exporter's `start` line to its first `heartbeat` (must be under 60 s);
+- its catch-up time on the soak logs under `CPUQuota=5%`;
+- the duration of each `storage-dump` run (`duration_s` in the snapshot);
+- that the snapshot `seq` keeps advancing every 5 s while a dump runs;
+- its peak memory (`systemctl status`).
 
 During a later, separately authorized fresh run, also compare one hour with
 the page open and one hour with it closed: light sample spacing, latency

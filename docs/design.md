@@ -383,7 +383,7 @@ The analysis runs inside the hub. Every accepted reading is passed to it, and th
 * The light sensor measures lux rather than photosynthetically active radiation.
 * The soil reading will be treated as a relative value calibrated for one plant and pot, not as a universal moisture percentage.
 * Simulated and replayed readings will always be clearly labeled.
-* **Monitoring interface exception (Jesse and Michael, 2026-12-06):** the optional, read-only Cockpit page is reachable only over the team's private Tailscale tailnet. This is an explicit project exception to `CLAUDE.md`'s "LAN-only interface" wording, chosen by the team, and **not** a statement of instructor approval. There is no public exposure (no Funnel, no port forwarding, no LAN listener), and the product unit stays network-free. See `deploy/cockpit/README.md`.
+* **Monitoring interface exception (Jesse and Michael, 2026-12-06):** the optional, read-only Cockpit page is reachable only over the team's private Tailscale tailnet. This is an explicit project exception to `CLAUDE.md`'s "LAN-only interface" wording, chosen by the team, and **not** a statement of instructor approval. Michael's written confirmation is pending on PR #41, and whether to record it in `CLAUDE.md` and show it to the instructor is an open team decision. There is no public exposure (no Funnel, no port forwarding, no LAN listener), and the product unit stays network-free. See `deploy/cockpit/README.md`.
 
 ## Evaluation plan
 

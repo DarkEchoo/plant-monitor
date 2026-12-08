@@ -319,3 +319,16 @@ bug that you caught.
 - **Results (WSL):** `make interface-test` (lint, Python 23/23, Node 14/14), `sandbox_check.sh` OK, `systemd-analyze verify` OK, `make` and `make test` exit 0.
 - **Pending on the Pi:** the `MODE=system` sandbox check, the page in a browser, heartbeat and catch-up timing, and the installation. All need Michael's review first.
 - **Transcripts:** the raw session and reviewer transcripts are kept unedited in a private folder outside the repository, as before.
+- **Michael's review of #41 (2026-12-07, `208d518`, changes requested):**
+  - **Prompt (summarized):** address each requested change with tests, preserve the frozen product, permissions and evidence, record the results, push to the branch, and ask Michael for a re-review without approving our own PR.
+  - **What he found that the agent review had missed:**
+    - the "dead exporter" fix still trusted the first snapshot a newly opened page read;
+    - `storage-dump` blocked snapshot writes for up to 60 s.
+
+    Both are fixed with regression tests, and a mutant of each fix fails its test.
+  - **Also done:**
+    - abandoned dumps are tracked and reaped, with at most one;
+    - `STORAGE_DUMP=` lets the Pi sandbox check use the unit's exact binary;
+    - the soak-reader error paths are logged.
+  - **His decision, left open:** whether he confirms the Tailscale exception, and whether it goes into `CLAUDE.md` or to the instructor. The docs now say his confirmation is pending; `CLAUDE.md` is not edited.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 2.

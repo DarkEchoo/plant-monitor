@@ -199,6 +199,7 @@ class ReviewFixTest(unittest.TestCase):
         """setUp: a fresh folder for each test."""
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
+        pmv._ABANDONED.clear()   # each test starts with no left-over dump
 
     def tearDown(self):
         """tearDown: remove the folder."""
@@ -269,6 +270,7 @@ class ReviewFixTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 3.0)
         self.assertEqual(res["files"][0]["error"], "timeout")
         self.assertIsNone(res["files"][0]["exit_status"])
+        self.assertEqual(len(pmv._ABANDONED), 1)   # kept to be reaped
 
     def test_stop_request_ends_a_dump(self):
         """test_stop_request_ends_a_dump: SIGTERM is not held up."""
@@ -313,6 +315,111 @@ class ReviewFixTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertRegex(lines[0], r'event=error mono_ns=\d+ what=t:x error="boom"$')
         self.assertRegex(lines[1], r"event=error_cleared mono_ns=\d+ what=t:x$")
+
+
+class MichaelReviewTest(unittest.TestCase):
+    """MichaelReviewTest: regressions for Michael's #41 review."""
+
+    def setUp(self):
+        """setUp: a fresh folder for each test."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        pmv._ABANDONED.clear()
+
+    def tearDown(self):
+        """tearDown: remove the folder."""
+        self.tmp.cleanup()
+
+    def script(self, name, body):
+        """script: an executable stand-in for storage-dump."""
+        path = os.path.join(self.dir, name)
+        write(path, "#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_slow_dump_does_not_delay_snapshots(self):
+        """test_slow_dump_does_not_delay_snapshots: seq advances meanwhile."""
+        for d in ("run", "data", "home", "out"):
+            os.makedirs(os.path.join(self.dir, d))
+        write(os.path.join(self.dir, "data", "plant-1.log"), "")
+        dump = self.script("slow", "sleep 4\n"
+                           "echo 'SIMULATED summary records=0 bad=0'")
+        out = os.path.join(self.dir, "out", "snapshot.json")
+        proc = subprocess.Popen(
+            [sys.executable, "-I", SPEC.origin,
+             "--run-dir", os.path.join(self.dir, "run"),
+             "--data-dir", os.path.join(self.dir, "data"),
+             "--home", os.path.join(self.dir, "home"), "--out", out,
+             "--storage-dump", dump, "--interval-s", "1"],
+            stdout=subprocess.DEVNULL)
+        seen_running, seqs_while_running, done = False, set(), None
+        try:
+            end = time.monotonic() + 12
+            while time.monotonic() < end and done is None:
+                time.sleep(0.2)
+                try:
+                    with open(out, encoding="utf-8") as fh:
+                        snap = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                st = snap["storage"]
+                if st["running"]:
+                    seen_running = True
+                    seqs_while_running.add(snap["seq"])
+                elif st.get("files"):
+                    done = st
+        finally:
+            proc.terminate()
+            rc = proc.wait(timeout=10)
+        self.assertEqual(rc, 0)
+        self.assertTrue(seen_running)
+        self.assertGreaterEqual(len(seqs_while_running), 3,
+                                "snapshots stopped while storage-dump ran")
+        self.assertIsNotNone(done, "the dump result never arrived")
+        self.assertEqual(done["files"][0]["summary"]["records"], "0")
+
+    def test_abandoned_dump_blocks_the_next_until_reaped(self):
+        """test_abandoned_dump_blocks_the_next_until_reaped: at most one."""
+        marker = os.path.join(self.dir, "hang")
+        write(marker, "")
+        dump = self.script("maybe", f'[ -e "{marker}" ] && exec sleep 2\n'
+                           "echo 'SIMULATED summary records=0'")
+        data = os.path.join(self.dir, "data")
+        os.makedirs(data)
+        write(os.path.join(data, "plant-1.log"), "")
+        with mock.patch.object(pmv, "DUMP_DEADLINE_S", 0.5), \
+                contextlib.redirect_stdout(io.StringIO()):
+            first = pmv.run_storage_dump(dump, data)
+            os.unlink(marker)
+            second = pmv.run_storage_dump(dump, data)
+            time.sleep(2.5)                       # the sleep ends
+            third = pmv.run_storage_dump(dump, data)
+        self.assertEqual(first["files"][0]["error"], "timeout")
+        self.assertIn("still running", second["error"])
+        self.assertEqual(second["files"], [])
+        self.assertIsNone(third["error"])
+        self.assertEqual(third["files"][0]["exit_status"], 0)
+        self.assertEqual(pmv._ABANDONED, [])      # reaped
+
+    def test_soak_list_error_is_logged(self):
+        """test_soak_list_error_is_logged: not silently 'no reports'."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            res = pmv.soak_results(os.path.join(self.dir, "missing"))
+        self.assertIn("No such file", res["error"])
+        self.assertRegex(out.getvalue(), r"event=error mono_ns=\d+ what=soak_list ")
+
+    def test_worker_failure_becomes_an_error_result(self):
+        """test_worker_failure_becomes_an_error_result: thread never dies."""
+        with mock.patch.object(pmv, "run_storage_dump",
+                               side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            w = pmv.DumpWorker("x", self.dir, lambda: False)
+            self.assertTrue(w.start())
+            w.join(5)
+        v = w.view()
+        self.assertFalse(v["running"])
+        self.assertIn("boom", v["error"])
 
 
 class HubStageTest(unittest.TestCase):

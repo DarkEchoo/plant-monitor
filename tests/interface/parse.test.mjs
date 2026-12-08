@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
     labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
     formatReading, formatAge, snapshotFreshness, processRows, filterLines,
-    unitObjectPath, displayedFreshness, formatWallNs, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
+    unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
 } from "../../interface/cockpit/plant-monitor/parse.js";
 
 const BOOT = "3e976986-3435-4727-9f3b-84d7a7cb484c";
@@ -124,4 +124,29 @@ test("wall times: valid, missing and absurd", () => {
     assert.equal(formatWallNs(0), "no valid wall time");
     assert.equal(formatWallNs(1e30), "no valid wall time");
     assert.equal(formatWallNs("x"), "no valid wall time");
+});
+
+test("#41 review: a freshly opened page never trusts the first snapshot", () => {
+    // A hung exporter left a snapshot whose readings were CURRENT when it froze.
+    const t0 = 1_000_000;
+    let seen = { firstReadMs: null, lastSeq: null, lastChangeMs: null };
+    seen = observeSeq(seen, 41, t0);                       // first read after opening
+    const cur = { state: "CURRENT", ageS: 3, reason: null };
+    let snap = snapshotFreshness(seen.lastChangeMs, t0 + 1000, seen.firstReadMs);
+    assert.equal(snap.state, "UNKNOWN");
+    assert.equal(displayedFreshness(cur, snap, null).state, "UNKNOWN");
+    seen = observeSeq(seen, 41, t0 + 10_000);              // same seq: no change
+    snap = snapshotFreshness(seen.lastChangeMs, t0 + SNAPSHOT_STALE_MS + 1, seen.firstReadMs);
+    assert.equal(snap.state, "STALE");
+    assert.equal(displayedFreshness(cur, snap, null).state, "UNKNOWN");
+});
+
+test("#41 review: a live exporter becomes CURRENT once seq changes", () => {
+    const t0 = 5_000;
+    let seen = observeSeq({ firstReadMs: null, lastSeq: null, lastChangeMs: null }, 7, t0);
+    seen = observeSeq(seen, 8, t0 + 5000);
+    const snap = snapshotFreshness(seen.lastChangeMs, t0 + 6000, seen.firstReadMs);
+    assert.equal(snap.state, "CURRENT");
+    assert.equal(displayedFreshness({ state: "CURRENT", ageS: 3 }, snap, null).state, "CURRENT");
+    assert.equal(snapshotFreshness(seen.lastChangeMs, t0 + 5001 + SNAPSHOT_STALE_MS, seen.firstReadMs).state, "STALE");
 });

@@ -12,6 +12,10 @@
 #   MODE=system needs sudo: a transient SYSTEM unit with User= set to the
 #               caller, i.e. exactly the deployed shape. Use this on the Pi.
 #
+# STORAGE_DUMP=/path picks the storage-dump binary the exporter runs
+# (default: this checkout's build/storage-dump). On the Pi, set it to the
+# binary the installed unit uses, so its exact output format is checked.
+#
 # Exit 0 only if every "deny:" check is BLOCKED, every "need:" check is
 # ALLOWED, the exporter wrote a valid snapshot and exited 0, and the
 # stand-in product's files are unchanged.
@@ -22,6 +26,10 @@ UNIT=$ROOT/deploy/cockpit/plant-monitor-view@.service
 EXPORTER=$ROOT/interface/exporter/plant_monitor_view.py
 PROBE=$ROOT/tests/interface/sandbox_probe.py
 FIXTURE=$ROOT/tests/interface/fixtures/live-soak-lines.txt
+STORAGE_DUMP=${STORAGE_DUMP:-$ROOT/build/storage-dump}
+[ -x "$STORAGE_DUMP" ] || { echo "FAIL: storage-dump not executable: $STORAGE_DUMP" >&2; exit 1; }
+echo "== storage-dump: $STORAGE_DUMP"
+echo "   sha256 $(sha256sum < "$STORAGE_DUMP" | cut -d' ' -f1), $(stat -c '%s bytes, modified %y' "$STORAGE_DUMP")"
 T=$(mktemp -d "$HOME/pm-sandbox-check.XXXXXX")
 P=$T/product; OUT=$T/out
 # cleanup: stop the stand-in product and remove the temporary folder.
@@ -77,7 +85,7 @@ for p in "${REFUSED[@]}"; do echo "   REFUSED $p"; done
 echo "== exporter under the sandbox (one tick)"
 "${RUN[@]}" --wait --pipe --quiet --collect "${ACCEPTED[@]}" -p RuntimeMaxSec=60 \
     /usr/bin/python3 -I "$T/plant_monitor_view.py" --run-dir "$P/run" --data-dir "$P/data" \
-    --home "$T/home" --out "$OUT/snapshot.json" --storage-dump "$ROOT/build/storage-dump" \
+    --home "$T/home" --out "$OUT/snapshot.json" --storage-dump "$STORAGE_DUMP" \
     --service-unit plant-monitor@test.service --once
 EXPORT_RC=$?
 echo "exporter exit=$EXPORT_RC"

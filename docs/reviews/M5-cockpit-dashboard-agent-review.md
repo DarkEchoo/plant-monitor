@@ -64,3 +64,29 @@ plant monitor, on branch `cockpit-dashboard` (based on `2ac298a`).
 - Page rendering in Cockpit, module loading under Cockpit's CSP, and D-Bus `Properties.GetAll` from a non-admin viewer.
 - First-heartbeat time, catch-up time and memory under the unit's limits.
 - Tailscale grant, listener addresses, and that the soak manifest still verifies after installation.
+
+## Round 2: Michael's review of `208d518` (2026-12-07)
+
+**Michael's own checks (on the Pi, Python 3.13.5, systemd 257, in a temporary folder):**
+- He ran: `lint_readonly.sh` OK, and the Python exporter tests, 23/23 OK.
+- He did not run: the Node page tests (Node is not installed on the Pi or his Mac), `sandbox_check.sh`, or the browser checks.
+
+| # | Michael's finding | Outcome |
+|---|---|---|
+| 1 | The Tailscale exception: he will confirm separately what he agreed to. Should it go in `CLAUDE.md`, and should the instructor see it? | **His decision, open.** The README and `design.md` now say his written confirmation is pending on #41. `CLAUDE.md` is not edited. |
+| 2 | A freshly opened page treated the first snapshot it read as current for up to 15 s, so a hung exporter's last readings showed CURRENT. | **Fixed.** `observeSeq()` sets the change time only when `seq` changes **after** the first read. `snapshotFreshness()` is UNKNOWN until then, and STALE if 15 s pass with no change; a "checking" banner shows meanwhile. Two Node tests added. A mutant that trusts the first read fails the new test. |
+| 3 | `storage-dump` ran inside the tick, before the snapshot write (up to 60 s), so the page would call the exporter stale every 5 min. | **Fixed.** `DumpWorker` runs the dump in a background thread. Snapshots carry the last completed result plus `running`/`started_mono_ns`, and the page says "running; the table shows the previous run". Test: with a fake dump that takes 4 s and a 1 s tick, at least 3 snapshots are written while it runs. A synchronous mutant fails this test. A test also checks that a crash inside the thread becomes an error result. |
+| 4 | Abandoned dumps are never killed and count against `TasksMax=8`. | **Fixed and documented.** Abandoned processes are tracked and reaped with `poll()`. While one is alive no new dump starts (the error is shown), so at most one is ever left over. Test: timeout, then refused, then reaped and run. Added to the README's known gaps. |
+| 5 | The unit uses `~/plant-monitor/build/storage-dump` (dated Oct 28), but the sandbox check used a fresh build. | **Fixed.** `STORAGE_DUMP=` selects the binary; the check prints its SHA-256, size and date. README step 1 now uses the unit's binary. **Evidence:** `git diff d1b787c v0.1.0` over `storage_dump_main.c`, `record.c`, `crc32.c`, `record.h` and `crc32.h` is empty, so `storage-dump`'s sources did not change after Oct 28 (`d1b787c`). This does not prove the binary itself was built from them: that is the Pi check. |
+| 6 | Silent error paths in `soak_results` (`glob`, `mtime_or_none`, the `.stderr` stat). | **Fixed.** `os.scandir` with a logged error. Stat errors are logged except ENOENT (the file vanished, or there is no `.stderr` file, which shows as "?"). Test added. |
+
+**Mistake caught by the tests:** the first run of the new tests failed in two older tests. A hung test dump left over from one test, correctly, blocked the next test's dump. Each test now starts with an empty abandoned list. This is test isolation, not a weaker check: the hang test now also asserts that its dump was recorded as abandoned.
+
+**After the round-2 fixes (WSL):**
+- `make interface-test NODE=node.exe`: `lint_readonly: OK`, Python 27/27, Node 16/16.
+- `bash tests/interface/sandbox_check.sh`: OK. The exporter's thread runs inside the sandbox, and the same 2 settings were refused by the user manager.
+- `systemd-analyze verify` on the unit: exit 0.
+- `make` and `make test`: exit 0.
+- **Real data:** the exporter (`--once`) on the verified soak copies still reports 21,127 records (18,108 light, 3,018 soil, `bad=0`).
+
+**Still pending:** Michael's confirmation (item 1), and the Pi checks (`MODE=system` with `STORAGE_DUMP` set to the unit's binary, the browser, and timing, including dump duration and `seq` advancing during a dump).

@@ -10,7 +10,7 @@
 import {
     labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
     formatReading, formatAge, formatBytes, snapshotFreshness, processRows,
-    displayedFreshness, formatWallNs,
+    displayedFreshness, formatWallNs, observeSeq, ageNs,
     filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
 } from "./parse.js";
 
@@ -21,8 +21,7 @@ const UNIT_POLL_MS = 15000;
 
 const state = {
     snapshot: null,
-    lastSeq: null,
-    lastChangeMs: null,
+    seen: { firstReadMs: null, lastSeq: null, lastChangeMs: null },
     readError: null,
     inFlight: false,
     unit: null,
@@ -80,10 +79,9 @@ function readSnapshot() {
         .read()
         .then(content => {
             state.readError = content === null ? "snapshot file not found (is plant-monitor-view running?)" : null;
-            if (content !== null && content.seq !== state.lastSeq) {
+            if (content !== null) {
+                state.seen = observeSeq(state.seen, content.seq, Date.now());
                 state.snapshot = content;
-                state.lastSeq = content.seq;
-                state.lastChangeMs = Date.now();
             }
             state.inFlight = false;
             render();
@@ -119,13 +117,19 @@ function readUnit() {
     }).finally(() => { client.close(); render(); });
 }
 
+/* exporterFreshness: snapshot freshness from what this page has seen. */
+function exporterFreshness() {
+    return snapshotFreshness(state.seen.lastChangeMs, Date.now(), state.seen.firstReadMs);
+}
+
 /* renderHeader: data label, snapshot freshness and the product's state. */
 function renderHeader(s) {
-    const fresh = snapshotFreshness(state.lastChangeMs, Date.now());
+    const fresh = exporterFreshness();
     const label = labelBadge(s && s.label);
     const parts = [badge(label)];
     parts.push(el("span", "pm-meta", ` snapshot #${s ? s.seq : "—"} · updated ${formatAge(fresh.ageS)} ago `));
     if (fresh.state === "STALE") parts.push(badge("EXPORTER STALE", "stale"));
+    if (fresh.state === "UNKNOWN") parts.push(badge("CHECKING EXPORTER", "unknown"));
     if (state.readError) parts.push(el("span", "pm-error", " " + state.readError));
     const u = state.unit;
     const unitText = u ? `${u.name}: ${u.active}/${u.sub}, ${u.file}, systemd restarts ${u.restarts}`
@@ -141,9 +145,13 @@ function renderHeader(s) {
     if (supState === "exited" || (u && u.active && u.active !== "active"))
         banners.push(el("div", "pm-banner pm-banner-stopped",
             "plant-monitor is not running. This page shows the last completed run; its readings are marked STALE (UNKNOWN if the Pi has rebooted since)."));
-    if (s && (snapshotFreshness(state.lastChangeMs, Date.now()).state !== "CURRENT" || state.readError))
+    const ef = exporterFreshness();
+    if (s && (ef.state === "STALE" || state.readError))
         banners.push(el("div", "pm-banner pm-banner-stopped",
             "The exporter is not updating the snapshot. Nothing below is current; readings are shown as STALE or UNKNOWN."));
+    else if (s && ef.state === "UNKNOWN")
+        banners.push(el("div", "pm-banner pm-banner-stopped",
+            "Checking that the exporter is updating (a few seconds). Until then no reading is shown as CURRENT."));
     section("pm-banners", ...banners);
 }
 
@@ -171,7 +179,7 @@ function renderReadings(s) {
         const bootOk = bootMatches(s.system.boot_id, cap.boot_id);
         const fresh = displayedFreshness(
             readingFreshness(sample, s.system.mono_ns, s.intervals_ns[sensor], bootOk),
-            snapshotFreshness(state.lastChangeMs, Date.now()), state.readError);
+            exporterFreshness(), state.readError);
         const accepted = hub.accepted && hub.accepted[sensor];
         const stage = storageStage(accepted, hub.store_sync);
         const same = sameReading(sample, accepted);
@@ -227,11 +235,23 @@ function renderSystem(s) {
     ]]));
 }
 
+/* dumpAgeText: how long the running storage-dump has been running. */
+function dumpAgeText(s) {
+    const ns = ageNs(s.system.mono_ns, s.storage.started_mono_ns);
+    return ns === null ? "an unknown time" : formatAge(ns / 1e9);
+}
+
 /* renderStorage: storage-dump's summary for each storage file. */
 function renderStorage(s) {
     const st = s.storage;
+    const running = st && st.running
+        ? el("p", "pm-note", `storage-dump is running (started ${dumpAgeText(s)} ago); the table shows the previous run.`) : null;
+    if (st && st.error) {
+        section("pm-storage", el("p", "pm-error", `storage-dump: ${st.error}`), ...(running ? [running] : []));
+        return;
+    }
     if (!st || !st.files || !st.files.length) {
-        section("pm-storage", el("p", "pm-note", "storage-dump has not run yet, or there is no storage file."));
+        section("pm-storage", el("p", "pm-note", st && st.files ? "There is no storage file." : "storage-dump has not finished a run yet."), ...(running ? [running] : []));
         return;
     }
     const rows = st.files.map(f => {
@@ -243,7 +263,8 @@ function renderStorage(s) {
     });
     section("pm-storage",
         table(["File", "Data", "Records", "Light", "Soil", "Bad", "storage-dump"], rows),
-        el("p", "pm-note", `storage-dump runs at most every 5 minutes, under the exporter's CPU and I/O limits.`));
+        el("p", "pm-note", `storage-dump runs at most every 5 minutes, in the background, under the exporter's CPU and I/O limits.${st.skipped_files ? ` ${st.skipped_files} older file(s) not dumped.` : ""}`),
+        ...(running ? [running] : []));
 }
 
 /* renderSoak: soak folders and the newest report files (read-only). */
