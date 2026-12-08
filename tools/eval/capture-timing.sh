@@ -7,6 +7,9 @@
 #                (a sample with seq=1 starts a new run)
 # Optional window: heartbeats whose scheduled_mono_ns, and samples whose
 # mono_ns, is in [FROM, TO).
+# Lines with a missing or non-numeric field are counted as malformed and
+# never used; samples with mono_ns=none are counted as no_clock. Both
+# counts cover the whole log, since such a line cannot be placed in the window.
 # Percentiles: nearest rank, rank = ceil(p * n / 100) on the sorted values.
 # Every result line starts with the data label of the lines it used:
 # LIVE, SIMULATED, MIXED (both) or UNLABELED (CLAUDE.md: label all output).
@@ -62,9 +65,12 @@ for s in light soil; do
                 else if (kv[1] == "mono_errno") merr = 1
                 else if (kv[1] == "missed_ticks") missed = kv[2]
             }
+            # A line without a numeric tick or schedule is counted, never used.
+            if (tick !~ /^[0-9]+$/ || sch !~ /^[0-9]+$/) { malformed++; next }
             if (sch + 0 < from + 0 || sch + 0 >= to + 0) next
             if (tick == "0") { tick0++; next }
             if (merr || mono == "none") { noclock++; next }
+            if (mono !~ /^[0-9]+$/) { malformed++; next }
             note_label()
             d = mono - sch
             if (d < 0) neg++
@@ -73,8 +79,8 @@ for s in light soil; do
         }
         END {
             print label() > lf
-            printf "%s live=%d simulated=%d unlabeled=%d tick0_excluded=%d no_clock=%d negative=%d max_missed_ticks=%d\n",
-                label(), live, sim, unl, tick0, noclock, neg, maxmissed > "/dev/stderr"
+            printf "%s live=%d simulated=%d unlabeled=%d tick0_excluded=%d no_clock=%d malformed=%d negative=%d max_missed_ticks=%d\n",
+                label(), live, sim, unl, tick0, noclock, malformed, neg, maxmissed > "/dev/stderr"
         }' "$f" > "$tmp/values"
     stats "$tmp/label" < "$tmp/values"
 
@@ -88,7 +94,11 @@ for s in light soil; do
                 if (kv[1] == "seq") seq = kv[2]
                 else if (kv[1] == "mono_ns") mono = kv[2]
             }
-            if (mono == "none" || mono + 0 < from + 0 || mono + 0 >= to + 0) next
+            # No clock: counted (anywhere in the log, since it cannot be
+            # placed in the window), and the spacing then bridges it.
+            if (mono == "none") { noclock++; next }
+            if (mono !~ /^[0-9]+$/ || seq !~ /^[0-9]+$/) { malformed++; next }
+            if (mono + 0 < from + 0 || mono + 0 >= to + 0) next
             note_label()
             if (seq == "1") { runs++; have = 0 }
             if (have) print mono - prev
@@ -96,8 +106,8 @@ for s in light soil; do
         }
         END {
             print label() > lf
-            printf "%s live=%d simulated=%d unlabeled=%d runs_started_in_range=%d\n",
-                label(), live, sim, unl, runs > "/dev/stderr"
+            printf "%s live=%d simulated=%d unlabeled=%d runs_started_in_range=%d no_clock_whole_log=%d malformed=%d\n",
+                label(), live, sim, unl, runs, noclock, malformed > "/dev/stderr"
         }' "$f" > "$tmp/values"
     stats "$tmp/label" < "$tmp/values"
 done

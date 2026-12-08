@@ -5,13 +5,23 @@
 # Light and soil are drawn as one line ONLY if their RSS is identical at
 # every sample (the script exits 1 otherwise). The data label (LIVE,
 # SIMULATED, MIXED, UNLABELED) of the lines used goes into the figure.
+# The figure's text (title, description, end labels) and its axes are
+# written for the Dec 4-6 soak: the script exits 1, printing nothing, if
+# the data do not match that text or do not fit the axes.
 set -eu
 log=$1
 export LC_ALL=C
+[ -r "$log" ] || { echo "rss-plot: cannot read $log" >&2; exit 1; }
 awk '
+# px: the x pixel of an hour since the recorder started.
 function px(h) { return L + (h / XMAX) * PW }
+# py: the y pixel of an RSS value in kB.
 function py(kb) { return T + (YMAX - kb) / (YMAX - YMIN) * PH }
+# addpt: extends series s to hour h; a changed value adds a step.
+# It also keeps each series min/max for the text check in END.
 function addpt(s, h, kb) {
+    if (!(s in lo) || kb + 0 < lo[s]) lo[s] = kb + 0
+    if (!(s in hi) || kb + 0 > hi[s]) hi[s] = kb + 0
     if (!(s in path)) { path[s] = sprintf("M%.1f %.1f", px(h), py(kb)) }
     else if (kb != lastkb[s]) { path[s] = path[s] sprintf(" H%.1f V%.1f", px(h), py(kb)) }
     lastkb[s] = kb; lasth[s] = h
@@ -21,8 +31,10 @@ BEGIN { L = 64; R = 214; T = 44; B = 52; W = 760; H = 330; PW = W - L - R; PH = 
 $3 == "event=start" { for (i = 4; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "mono_ns") t0 = kv[2] } }
 $3 == "event=proc" {
     if ($1 == "LIVE") live++; else if ($1 == "SIMULATED") sim++; else unl++
+    split("", v)   # clear: a missing field must not reuse a value from the previous line
     for (i = 4; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
-    if (v["rss_kb"] !~ /^[0-9]+$/) { bad++; next }
+    if (v["rss_kb"] !~ /^[0-9]+$/ || v["sample"] !~ /^[0-9]+$/ ||
+        v["mono_ns"] !~ /^[0-9]+$/ || v["role"] == "") { bad++; next }
     h = (v["mono_ns"] - t0) / 3.6e12
     if (v["role"] == "light" || v["role"] == "soil") cap[v["sample"], v["role"]] = v["rss_kb"]
     if (v["role"] == "hub") addpt("hub", h, v["rss_kb"])
@@ -32,9 +44,18 @@ $3 == "event=proc" {
     if (v["sample"] > maxs) maxs = v["sample"]
 }
 END {
+    if (bad) { print bad " unreadable proc lines" > "/dev/stderr"; exit 1 }
     for (s = 1; s <= maxs; s++)
         if (cap[s, "light"] != cap[s, "soil"]) { print "light and soil RSS differ at sample " s > "/dev/stderr"; exit 1 }
-    if (bad) { print bad " unreadable rss values" > "/dev/stderr"; exit 1 }
+    # The fixed text below must hold for these data (see the header).
+    maxh = 0
+    for (s in lasth) if (lasth[s] > maxh) maxh = lasth[s]
+    if (lo["cap"] != 1540 || hi["cap"] != 1540 || lo["hub"] != 1484 || hi["hub"] != 1484 ||
+        lo["sup"] != 1456 || hi["sup"] != 1460 || restart_h <= 0 || maxh > XMAX ||
+        sprintf("%.1f", maxh) != "50.3") {
+        print "rss-plot: the data do not match the figure text (written for the Dec 4-6 soak)" > "/dev/stderr"
+        exit 1
+    }
     label = (live > 0 && sim > 0) ? "MIXED" : sim > 0 ? "SIMULATED" : (live > 0 && unl == 0) ? "LIVE" : "UNLABELED"
     for (s in lasth) path[s] = path[s] sprintf(" H%.1f", px(lasth[s]))
     printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %d %d\" width=\"%d\" height=\"%d\" role=\"img\" aria-labelledby=\"t d\">\n", W, H, W, H

@@ -15,13 +15,22 @@ every result line starts with the data label of the lines it used: `LIVE`,
 | `capture-timing.sh RUN_DIR [FROM TO)` | `light.log` and `soil.log` from `plant-capture` | Wake-up delay (`mono_ns − scheduled_mono_ns` on heartbeat lines, tick 0 left out) and spacing between samples of one run, per sensor. Optional monotonic window, end **exclusive** |
 | `cpu-window.sh RECORDER_LOG [FROM TO]` | `recorder.log` from `plant-soak-recorder` | Per process: CPU time and CPU % of one core between the first and last sample in the window, RSS min/max, open FDs. Window end inclusive |
 | `flush-timing.sh HUB_LOG` | `hub.log` from `plant-hub` | For batches flushed by the 59 s timer: `store_sync` time − first record's `accepted` time − 59 s. An upper bound on `write` + `fdatasync` (it also spans the hub's wake-up and any socket reads in that loop pass) |
-| `rss-plot.sh RECORDER_LOG` | `recorder.log` | The SVG of each process's RSS. Fails if light and soil RSS ever differ, since it draws them as one line |
+| `latency-window.sh RUN_DIR [FROM TO)` | `hub.log`, `light.log` and `soil.log` | Sample-to-storage latency per sensor for readings whose capture `mono_ns` is in the window (end **exclusive**): the `store_sync` time that covers the reading − its sample time. Uses the hub's `accepted` lines, not the storage file, so it equals `plant-soak-report` only when every accepted reading was stored; without a window it gives the report's values exactly for both runs |
+| `rss-plot.sh RECORDER_LOG` | `recorder.log` | The SVG of each process's RSS. Fails if light and soil RSS ever differ, since it draws them as one line. Its text and axes are written for the Dec 4-6 soak: it fails if the data do not match them |
 
 ## Reproducing `EVALUATION.md`
 
 The raw logs are not in git. They are on the Pi and on Michael's Mac
 (`~/CS370/plant-monitor-evidence/`), each with a checksum manifest: check it
-first (`shasum -a 256 -c`).
+first. The loaded test's `MANIFEST.sha256` uses relative paths
+(`cd $LT && shasum -a 256 -c MANIFEST.sha256`). The soak manifest lists
+absolute Pi paths, so on a copy, rewrite them first (10 OK expected):
+
+```sh
+cd $SO && sed -e 's#  /var/lib/plant-monitor/#  var-lib-plant-monitor/#' \
+    -e 's#  /home/plantmonitor/#  home/#' \
+    home/plant-monitor-evidence/manifest-soak-20261204-173359.sha256 | shasum -a 256 -c -
+```
 
 ```sh
 SO=~/CS370/plant-monitor-evidence/soak-20261204-173359
@@ -38,6 +47,11 @@ tools/eval/capture-timing.sh $LT/run 256916730414985 262723841279123
 tools/eval/cpu-window.sh $SO/home/soak-20261204-173359/recorder.log 6510183161200 179310183161200
 tools/eval/cpu-window.sh $LT/recorder/recorder.log 255064741554143 256834741554143
 
+# Section 3: latency inside the loaded window, LOAD_FROM to LOAD_TO + 1
+tools/eval/latency-window.sh $LT/run 255064741554143 256834741554144
+# Section 3: daily light, two advice lines exactly 24 h apart
+grep -E 'event=advice mono_ns=(92863763969474|179263763970616) ' $SO/var-lib-plant-monitor/run/hub.log
+
 # Section 5: batch write + fdatasync upper bound
 tools/eval/flush-timing.sh $SO/var-lib-plant-monitor/run/hub.log
 tools/eval/flush-timing.sh $LT/run/hub.log
@@ -52,8 +66,12 @@ Expected (first lines, light; the soil lines are in `EVALUATION.md`):
 LIVE n=17280 min_ns=64082 p50_ns=99573 p95_ns=127886 p99_ns=137014 max_ns=247639     # soak wake-up delay
 LIVE n=178 min_ns=78416 p50_ns=82030 p95_ns=295635 p99_ns=2474152 max_ns=2475278     # loaded wake-up delay
 LIVE role=hub pid=4795 samples=2880 elapsed_s=172740 cpu_ms=9830 cpu_pct=0.0057 ...  # soak CPU
+LIVE sensor=light latency n=177 min_ns=8835939995 p50_ns=28843070817 p95_ns=58838964110 max_ns=58843059263  # loaded-window latency
 LIVE age_flush_excess_ns n=3017 min=4632335 p50=12073088 p95=18134275 p99=33512569 max=120192181 negative=0
 ```
+
+The two advice lines show `light_mlx_hours_24h=3100648` (coverage 96) and
+`4666877` (coverage 99), in millilux-hours.
 
 Sections 3 and 4 come from `plant-soak-report` (its output for the soak is
 committed in `docs/reviews/M4-48h-soak-evidence/`) and from the Pi results

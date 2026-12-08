@@ -11,6 +11,11 @@
 set -eu
 log=$1
 export LC_ALL=C
+[ -r "$log" ] || { echo "flush-timing: cannot read $log" >&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/flush-timing.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+# The first awk writes the values to a file, not a pipe, so that set -e
+# stops the script if it fails; its stderr carries the label lines.
 awk '
     $3 == "event=accepted" {
         m = ""; s = ""
@@ -32,15 +37,15 @@ awk '
         label = (live > 0 && sim > 0) ? "MIXED" : sim > 0 ? "SIMULATED" : (live > 0 && unl == 0) ? "LIVE" : "UNLABELED"
         print label > "/dev/stderr"
         if (missing) printf "%s batches_without_accept_line=%d\n", label, missing > "/dev/stderr"
-    }' "$log" 2> "${TMPDIR:-/tmp}/flush-timing.$$" | sort -n | awk -v lf="${TMPDIR:-/tmp}/flush-timing.$$" '
+    }' "$log" > "$tmp/values" 2> "$tmp/label"
+sort -n "$tmp/values" | awk -v lf="$tmp/label" '
     { v[NR] = $1; if ($1 < 0) neg++ }
     END {
         getline label < lf
         n = NR
-        if (n == 0) { printf "%s n=0\n", label; exit }
-        printf "%s age_flush_excess_ns n=%d min=%d p50=%d p95=%d p99=%d max=%d negative=%d\n",
+        if (n == 0) printf "%s age_flush_excess_ns n=0\n", label
+        else printf "%s age_flush_excess_ns n=%d min=%d p50=%d p95=%d p99=%d max=%d negative=%d\n",
             label, n, v[1], v[int((50 * n + 99) / 100)], v[int((95 * n + 99) / 100)],
             v[int((99 * n + 99) / 100)], v[n], neg + 0
         while ((getline line < lf) > 0) print line
     }'
-rm -f "${TMPDIR:-/tmp}/flush-timing.$$"
