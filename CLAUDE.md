@@ -30,6 +30,10 @@
 
 - The product makes no external network calls. A future LAN-only interface is
   permitted, but the device must operate with networking disconnected.
+- Exception (team agreement, not instructor approval; see
+  `deploy/cockpit/README.md`): Tailscale is allowed only for optional remote
+  access to the read-only Cockpit dashboard. Sensors, hub, storage and
+  supervisor remain fully functional offline without network dependencies.
 - No LLM API, cloud inference, or pretrained model may run in the product.
 - Product intelligence must be code the team wrote and can defend.
 - Light readings help determine whether the chosen plant receives enough

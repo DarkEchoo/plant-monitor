@@ -6,15 +6,14 @@ with this absent, stopped or broken, and with networking disconnected.
 
 ## Decision: Tailscale-only access (project exception)
 
-**Decision (Jesse and Michael, 2026-12-06; Michael's approval was given to
-Jesse, who recorded it):** Cockpit on the Pi is reachable only over the
-team's private Tailscale tailnet (and loopback).
-
-**Status: Michael's written confirmation is pending on PR #41.** He will
-confirm what he agreed to before this merges. Two questions are open for
-the team:
-- whether the exception belongs in `CLAUDE.md` itself (it is not edited here);
-- whether to show it to the instructor, since it bends a hard constraint.
+**Decision (team agreement; Michael confirmed it in writing in his
+re-review of PR #41, 2026-12-08 UTC):** Tailscale is allowed **only** for
+optional remote access to the read-only Cockpit dashboard. Cockpit on the Pi
+is reachable only over the team's private Tailscale tailnet (and loopback).
+The sensors, hub, storage and supervisor remain fully functional offline,
+with no network dependency. This is a team agreement, **not** instructor
+approval. The same limited exception is recorded in `CLAUDE.md` and
+`docs/design.md`.
 
 - This is an **explicit project exception** to the "A future LAN-only
   interface is permitted" wording in `CLAUDE.md`. A tailnet is private, but
@@ -145,20 +144,50 @@ drop capabilities: such a user unit verifies, then fails to start with
 status 218 (CAPABILITIES). `MODE=system` applies every setting and skips
 none.
 
-## Install on the Pi (Michael; each step is a change to the Pi)
+## Pre-merge validation on the Pi (isolated PR deployment)
 
-The product checkout `~/plant-monitor` stays at `v0.1.0` and is never
-rebuilt. `plant-monitor@.service`, its permissions and
-`/var/lib/plant-monitor` (the soak evidence) are not changed.
+Michael requires the browser and timing checks **before** #41 merges. They
+run from the PR's exact commit, isolated from the product:
+- **Product untouched:** the product checkout `~/plant-monitor` stays at
+  `v0.1.0` and is never rebuilt. `plant-monitor@.service`, its permissions
+  and `/var/lib/plant-monitor` (the soak evidence) are not changed, and the
+  product is not started: the page shows the completed soak as STALE.
+- **Separate checkout:** the PR is a local clone at `~/plant-monitor-dashboard`
+  (the path the unit runs from), detached at the PR commit.
+- **Runtime-only exporter unit:** it goes in `/run/systemd/system`, is
+  started but **not enabled**, and is gone after a reboot.
+- **No atime changes:** the exporter sees the product folders through
+  read-only mounts (`ReadOnlyPaths=`, `ProtectHome=read-only`), where the
+  kernel does not update access times. Step 0 records them and step 10
+  compares them first, before anything else reads the soak files.
+- **What stays on the Pi:** the Cockpit packages, the listen drop-in, the
+  `plantview` group, the viewer account, the page folder and the Tailscale
+  grant. They are needed after the merge too. "Roll back" below removes the
+  PR-specific parts.
 
-1. **Check the sandbox on the Pi first.** This needs sudo and leaves nothing installed. Use the exact `storage-dump` binary the unit will run (`ExecStart=… --storage-dump /home/%i/plant-monitor/build/storage-dump`), so its output format is checked too:
+Each numbered step is a change to the Pi unless it says read-only.
+
+0. **Checkout and access times** (read-only for the product). Put the
+   PR checkout on the exact commit under test; every later step runs in it.
+   Then record the access times, kept outside Git:
    ```sh
-   git clone <repo> ~/plant-monitor-dashboard && cd ~/plant-monitor-dashboard && git checkout <reviewed commit>
+   cd ~/plant-monitor-dashboard && git fetch origin pull/41/head &&
+     git checkout --detach <commit under test> && git rev-parse HEAD && git status --porcelain | wc -l
+   find /var/lib/plant-monitor ~/soak-20261204-173359* -printf '%A@ %p\n' | sort > ~/pm-atime-before-pr41.txt
+   ```
+   If `~/plant-monitor-dashboard` does not exist yet, create it first as a
+   local clone of the earlier check-out (no network): `git clone ~/pm-pr41-check ~/plant-monitor-dashboard`,
+   then `git -C ~/plant-monitor-dashboard remote set-url origin https://github.com/DarkEchoo/plant-monitor.git`.
+
+1. **Sandbox check** (done at `6cef52f`; rerun on the commit under test if the
+   exporter or the unit changed since):
+   ```sh
    STORAGE_DUMP=/home/<product-user>/plant-monitor/build/storage-dump MODE=system bash tests/interface/sandbox_check.sh
    ```
 2. **Listen address before the package.** Stop if Tailscale has no
    address: an empty address would become `ListenStream=:9090`, which listens
-   on every interface.
+   on every interface. The drop-in is persistent (in `/etc`), so a reboot
+   cannot widen the listener.
    ```sh
    ( set -e   # a subshell: a failed check stops here without closing the terminal
      ip=$(tailscale ip -4 | head -n1)
@@ -179,31 +208,70 @@ rebuilt. `plant-monitor@.service`, its permissions and
    sudo usermod -aG plantview <viewer>
    ```
    The product's user is **not** used to log in to Cockpit.
-6. **Exporter:**
-   ```sh
-   sudo cp deploy/cockpit/plant-monitor-view@.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now plant-monitor-view@<product-user>.service
-   ```
-   Check that `/run/plant-monitor-view/snapshot.json` is `-rw-r----- <product-user> plantview`.
-7. **Page, root-owned and read-only.** No home folder permission changes, and the product's user cannot edit the page:
+6. **Page, root-owned and read-only**, from the PR checkout:
    ```sh
    sudo install -d -m 755 /usr/local/share/cockpit/plant-monitor
    sudo install -m 644 interface/cockpit/plant-monitor/* /usr/local/share/cockpit/plant-monitor/
    ```
+7. **Exporter unit, runtime only and not enabled:**
+   ```sh
+   sudo install -m 644 deploy/cockpit/plant-monitor-view@.service /run/systemd/system/
+   sudo systemctl daemon-reload
+   ```
+8. **Timing check: start the exporter, then measure right away** (read-only
+   after the start; about 10 minutes):
+   ```sh
+   sudo -v && sudo systemctl start plant-monitor-view@<product-user>.service &&
+   python3 -I tools/pi_timing_check.py --unit plant-monitor-view@<product-user>.service \
+       --product-unit plant-monitor@<product-user>.service --duration-s 600 |
+       tee ~/pm-pr41-timing-$(date +%Y%m%d-%H%M%S).txt
+   ```
+   Run it as the product user, not as root: only its journal read uses
+   `sudo -n journalctl`. It must end `RESULT: 0 failed, 0 not measured`
+   (a check it could not make is not a pass). It measures:
+   - start line to first heartbeat (under 60 s);
+   - catch-up time on the soak logs under `CPUQuota=5%`;
+   - each `storage-dump` run's duration;
+   - the longest gap between snapshot `seq` changes, which must stay under
+     the page's 15 s, including while a dump runs;
+   - that `storage-dump` exited 0 on every file with no error;
+   - peak memory (under `MemoryMax=64M`), and no restart of any kind;
+   - that the product unit's state did not change.
 
-**Validate on the Pi:**
-- From a tailnet browser, the page shows the completed soak: "not running" banner, both readings STALE, restarts light=1, `storage-dump` 21,127 records with `bad=0`.
-- The LAN IP refuses port 9090.
-- Stopping the exporter or Cockpit leaves `plant-monitor@` untouched.
-- `sha256sum -c` of the soak manifest still passes.
+   Also check that `/run/plant-monitor-view/snapshot.json` is
+   `-rw-r----- <product-user> plantview`.
+9. **Browser check, from a tailnet device:** log in to `https://<tailscale-ip>:9090` as the viewer:
+   - the page loads, with no CSP or module errors in the browser console;
+   - the product unit's state shows (D-Bus `GetAll` as a non-admin);
+   - the "not running" banner shows, both readings are STALE, restarts show
+     light=1, and `storage-dump` shows 21,127 records with `bad=0`;
+   - stopping the exporter (`sudo systemctl stop plant-monitor-view@<product-user>.service`)
+     turns the readings UNKNOWN within about 15 s;
+   - the LAN IP refuses port 9090 (from a LAN device: `nc -vz <lan-ip> 9090`).
+10. **Preservation check afterwards** (read-only). **First** compare the
+    access times with step 0, before anything else reads the soak files
+    (the checksum reads below could change them under `relatime`):
+    `find /var/lib/plant-monitor ~/soak-20261204-173359* -printf '%A@ %p\n' | sort | diff ~/pm-atime-before-pr41.txt - && echo "atimes unchanged"`.
+    Under `relatime` an unchanged atime is supporting evidence only, since
+    not every read would have updated it. Then the product checkout, the
+    product unit's state, the binary checksum, the file state baseline and
+    the soak manifest (read with `noatime`), as before the deployment.
 
-Also measure on the Pi:
-- the time from the exporter's `start` line to its first `heartbeat` (must be under 60 s);
-- its catch-up time on the soak logs under `CPUQuota=5%`;
-- the duration of each `storage-dump` run (`duration_s` in the snapshot);
-- that the snapshot `seq` keeps advancing every 5 s while a dump runs;
-- its peak memory (`systemctl status`).
+Record each check's result in the review record. A check that cannot be
+done stays **pending** and blocks the merge.
+
+**Roll back the PR deployment** (the product is untouched either way):
+```sh
+sudo systemctl stop plant-monitor-view@<product-user>.service
+sudo rm /run/systemd/system/plant-monitor-view@.service && sudo systemctl daemon-reload
+```
+
+## Install after merge
+
+The steps are the same, from the **merged** commit, with two differences:
+- the page is reinstalled from the merged checkout;
+- step 7 installs the unit in `/etc/systemd/system/` and runs
+  `sudo systemctl enable --now plant-monitor-view@<product-user>.service`.
 
 During a later, separately authorized fresh run, also compare one hour with
 the page open and one hour with it closed: light sample spacing, latency

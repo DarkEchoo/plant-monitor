@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -438,6 +439,124 @@ class HubStageTest(unittest.TestCase):
         self.assertEqual(d["store_sync"]["last_sequence"], 41)
         pmv.take_hub(d, "hub_start", "SIMULATED", {"mono_ns": "30"})
         self.assertNotIn("accepted", d)
+
+
+class ReReviewTest(unittest.TestCase):
+    """ReReviewTest: regressions for Michael's re-review of 6b77224."""
+
+    def test_trimming_a_snapshot_keeps_the_worker_result(self):
+        """test_trimming_a_snapshot_keeps_the_worker_result: view() copies."""
+        w = pmv.DumpWorker("x", "/nonexistent", lambda: False)
+        with w.lock:
+            w.result = {"files": [{"file": "f0", "summary": {"records": "2"},
+                                   "records_tail": ["SIMULATED r1",
+                                                    "SIMULATED r2"]}],
+                        "error": None, "skipped_files": 0, "ran_mono_ns": 1}
+        snap = {"storage": w.view(), "soak": {"reports": []},
+                "timeline": []}
+        pmv.trim_everything(snap)                 # what an oversize tick does
+        snap["storage"]["files"][0]["summary"]["records"] = "changed"
+        self.assertEqual(snap["storage"]["files"][0]["records_tail"], [])
+        again = w.view()
+        self.assertEqual(again["files"][0]["records_tail"],
+                         ["SIMULATED r1", "SIMULATED r2"])
+        self.assertEqual(again["files"][0]["summary"], {"records": "2"})
+
+    def test_note_error_logs_each_change_once_across_threads(self):
+        """test_note_error_logs_each_change_once_across_threads: locked.
+
+        The stand-in dict makes each get() read, then wait (up to 1 s) for a
+        second thread to read too. Without a lock both threads read "no error
+        yet" and both log; with the lock the second thread cannot reach the
+        check until the first has updated the dict, so the wait times out.
+        """
+        meet = threading.Barrier(2)
+
+        class Racy(dict):
+            """Racy: a dict whose get() lines up two concurrent callers."""
+            def get(self, *a):
+                """get: read, then wait for a second caller to read too."""
+                value = super().get(*a)
+                try:
+                    meet.wait(timeout=1.0)
+                except threading.BrokenBarrierError:
+                    pass
+                return value
+        out = io.StringIO()
+        with mock.patch.object(pmv, "_LAST_ERRORS", Racy()), \
+                contextlib.redirect_stdout(out):
+            ts = [threading.Thread(target=pmv.note_error,
+                                   args=("storage_dump", "same error"))
+                  for _ in range(2)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual(out.getvalue().count("event=error "), 1)
+
+    def test_note_error_does_not_log_under_the_lock(self):
+        """test_note_error_does_not_log_under_the_lock: slow I/O is outside."""
+        pmv._LAST_ERRORS.clear()
+        held = []
+        with mock.patch.object(pmv, "log_event",
+                               lambda *a, **k: held.append(
+                                   pmv._ERRORS_LOCK.locked())):
+            pmv.note_error("io", "e1")
+            pmv.note_error("io", None)
+        self.assertEqual(held, [False, False])
+        pmv._LAST_ERRORS.clear()
+
+
+class TimingCheckTest(unittest.TestCase):
+    """TimingCheckTest: the pure analysis of tools/pi_timing_check.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        """setUpClass: load the checker as a module."""
+        spec = importlib.util.spec_from_file_location(
+            "pi_timing_check", os.path.join(ROOT, "tools", "pi_timing_check.py"))
+        cls.tc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.tc)
+
+    @staticmethod
+    def snap(seq, running=False, catching=False, files=None):
+        """snap: a minimal SIMULATED snapshot."""
+        return {"seq": seq, "logs": {"hub": {"catching_up": catching,
+                                             "exists": True, "size": 10}},
+                "storage": {"running": running, "files": files or []}}
+
+    def test_gaps_dumps_and_catch_up(self):
+        """test_gaps_dumps_and_catch_up: one dump run, one long gap."""
+        s = 10**9
+        samples = [(0 * s, self.snap(1, catching=True)),
+                   (5 * s, self.snap(2)),
+                   (6 * s, self.snap(2, running=True)),
+                   (10 * s, self.snap(3, running=True)),
+                   (15 * s, self.snap(4, running=True)),
+                   (16 * s, self.snap(4, files=[{"duration_s": 4.5},
+                                                {"duration_s": 5.0}])),
+                   (40 * s, self.snap(5))]
+        a = self.tc.analyse(samples)
+        self.assertEqual(a["caught_up_ns"], 5 * s)
+        self.assertEqual(a["max_seq_gap_s"], 25.0)      # 15 s -> 40 s
+        self.assertEqual(a["seq_changes_while_dumping"], 2)
+        self.assertEqual(a["dump_runs"], [(10.0, 9.5)])
+
+    def test_missing_or_empty_log_is_not_caught_up(self):
+        """test_missing_or_empty_log_is_not_caught_up: no trivial pass."""
+        missing = self.snap(1)
+        missing["logs"]["hub"].update(exists=False, size=None)
+        empty = self.snap(2)
+        empty["logs"]["hub"]["size"] = 0
+        a = self.tc.analyse([(0, missing), (10**9, empty)])
+        self.assertIsNone(a["caught_up_ns"])
+
+    def test_open_gap_at_the_end_counts(self):
+        """test_open_gap_at_the_end_counts: a stalled exporter is caught."""
+        s = 10**9
+        a = self.tc.analyse([(0, self.snap(7)), (30 * s, self.snap(7))])
+        self.assertEqual(a["max_seq_gap_s"], 30.0)
+        self.assertEqual(a["dump_runs"], [])
 
 
 class SnapshotTest(unittest.TestCase):

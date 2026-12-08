@@ -17,6 +17,7 @@ Exit status: 0 after SIGTERM/SIGINT, 1 if the snapshot cannot be written,
 
 import argparse
 import collections
+import copy
 import errno
 import glob
 import json
@@ -69,17 +70,22 @@ TIMELINE_EVENTS = {
 
 
 _LAST_ERRORS = {}
+# note_error runs in two threads: the main loop and the DumpWorker thread.
+# The lock makes the check-then-set on _LAST_ERRORS one step, so a change is
+# logged exactly once. It is never held while logging (slow I/O).
+_ERRORS_LOCK = threading.Lock()
 
 
 def note_error(key, error):
     """note_error: log an error path when it starts, changes or clears.
 
     Each failing read is also in the snapshot; the journal gets one line per
-    change instead of one per tick.
+    change instead of one per tick. Safe to call from any thread.
     """
-    if _LAST_ERRORS.get(key) == error:
-        return
-    _LAST_ERRORS[key] = error
+    with _ERRORS_LOCK:
+        if _LAST_ERRORS.get(key) == error:
+            return
+        _LAST_ERRORS[key] = error
     if error is None:
         log_event("UNKNOWN", "error_cleared", what=key)
     else:
@@ -515,9 +521,15 @@ class DumpWorker:
             self.result = res
 
     def view(self):
-        """view: the last completed result plus the running state."""
+        """view: a private copy of the last result plus the running state.
+
+        Deep copy: a snapshot that is too big is trimmed in place
+        (trim_everything empties each file's records_tail), and that must
+        not change the stored result that later snapshots are built from.
+        """
         with self.lock:
-            res = dict(self.result) if self.result else {"files": None}
+            res = copy.deepcopy(self.result) if self.result \
+                else {"files": None}
         res["running"] = self.running()
         res["started_mono_ns"] = self.started_mono_ns
         return res

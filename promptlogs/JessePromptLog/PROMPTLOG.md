@@ -351,3 +351,13 @@ bug that you caught.
     - I dated round 3 a day late; it is corrected to 2026-12-07.
   - **Not done:** I did not see the raw Pi logs, and the record says so. Cockpit is not installed.
   - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 4.
+- **Michael's re-review of #41 (2026-12-08 UTC, `6b77224`, changes requested):**
+  - **Prompt (summarized):** fix the shallow copy in `DumpWorker.view()` with a regression test that fails on the old code; make `note_error` thread-safe with a small lock held outside I/O, and test it; record Michael's agreed Tailscale exception in the README, `design.md` and `CLAUDE.md`; run the tests and a focused fresh-context review; prepare the browser and timing checks before merge as an isolated PR deployment; no merge, and no claim that the Pi checks are done.
+  - **Mistakes I made and corrected:**
+    - my first race test passed on the old code (the GIL hides the race), so it could not prove the lock. The rewritten test lines up two threads and fails without the lock;
+    - a stray no-op command stopped my first edit;
+    - I ran the local exporter with a storage interval below its minimum.
+  - **Fresh-context review:** no blockers. It found 6 should-fix problems, mostly ways the new timing tool or README could falsely pass, and all are fixed, with negative tests for a pause, a broken dump and a restart.
+  - **Correction of an earlier plan:** the browser and timing checks were planned for after merge. Michael requires them before merge, so the README now describes an isolated, runtime-only PR deployment.
+  - **Not done:** nothing has been installed on the Pi or run there for this round.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 5.

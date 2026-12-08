@@ -160,3 +160,69 @@ A second review pass confirmed all eight items and found four more nits, also fi
 **Now verified** from the round 1 "not verified" list: the `MODE=system` check under systemd 257, including `PrivatePIDs=`, `RestrictAddressFamilies=none` and the empty `CapabilityBoundingSet=`.
 
 **Still not verified (after Michael's approval and the merge):** the page in Cockpit (CSP, module loading, D-Bus `Properties.GetAll` as a non-admin viewer); first-heartbeat, catch-up and dump timing, and memory under the unit's limits; the Tailscale grant and listener addresses; and that the soak manifest still verifies after installation. Michael's confirmation of the Tailscale-only exception is also still open.
+
+## Round 5: Michael's re-review of `6b77224` (2026-12-08 UTC)
+
+**His verdict:** changes requested for one bug. All six points of his first review are addressed. He did not run the Node page tests (Node isn't installed on his machines), the browser checks or the timing checks. He requires those checks, and the fix, before merging.
+
+| # | Michael's point | What changed | Evidence |
+|---|---|---|---|
+| 1 | `DumpWorker.view()` returned a shallow copy, so trimming an oversize snapshot (`trim_everything` empties `records_tail`) changed the worker's stored result, for up to 5 minutes. | `view()` returns a deep copy (at most 8 files × 20 records). | New test: trim one snapshot, then the next `view()` still has the records. It **fails on `6b77224`** (`[] != [...]`) and passes now. |
+| 2 | `note_error` is called from two threads, and its check-then-set is unlocked. | A small lock (`_ERRORS_LOCK`) covers only the check and the update. Logging happens after it is released. | Race test: a stand-in dict lines up two threads after their read. It **fails on `6b77224`** (2 log lines, expected 1). Another test confirms the lock is not held while logging. |
+| 3 | Tailscale exception decided: only for optional remote access to the read-only dashboard; the product stays fully offline; a team decision, not instructor approval. He is fine with it going into `CLAUDE.md`. | Recorded in those terms in `deploy/cockpit/README.md`, `docs/design.md` and `CLAUDE.md` (one bullet under Hard constraints). The "pending" wording is removed. | Text review. |
+| — | Browser and timing checks before merge. | The README's install section is now "Pre-merge validation on the Pi (isolated PR deployment)", replacing the earlier after-merge plan. New read-only tool `tools/pi_timing_check.py`. | See below. Nothing has been run on the Pi yet. |
+
+**The isolated PR deployment:**
+- the PR runs from its own checkout at the commit under test;
+- the exporter unit is installed in `/run/systemd/system` only, started but not enabled;
+- the listen drop-in is persistent, so a reboot cannot widen the listener;
+- access times are recorded before and compared first afterwards;
+- a roll-back section is included.
+
+The product checkout, the product unit, its permissions and the soak evidence are not touched.
+
+**`tools/pi_timing_check.py`** (Python, in `tools/` per `CLAUDE.md`). It starts, stops and writes nothing. It runs as the product user, with only `sudo -n journalctl` for the journal. It measures:
+- start line to first heartbeat (under 60 s);
+- catch-up, which counts only once every log is present and read to its end;
+- each `storage-dump` run, which must exit 0 on every file with no error;
+- the longest gap between snapshot `seq` changes (under the page's 15 s, including during dumps);
+- peak memory, from `MemoryPeak` or the cgroup's `memory.peak`;
+- that the unit is the same invocation with no restarts;
+- that the product unit's state is unchanged.
+
+Its exit status counts every FAIL **and** every NOT MEASURED.
+
+**Fresh-context agent review of this round:** no blockers. It confirmed both code fixes, including that the race test is deterministic and fails on the old code.
+
+Should-fix items, all fixed:
+- the atime comparison ran after the checksum reads that could change atimes; it now runs first, with a `relatime` caveat;
+- no README step put the checkout on the commit under test; step 0 now does;
+- NOT MEASURED did not count against the result;
+- a broken `storage-dump` only printed `info` lines;
+- catch-up passed trivially with missing logs;
+- a manual restart went unnoticed.
+
+Nits acted on: the tool runs as the product user instead of root, and it moved from `tests/interface/` to `tools/`. The "2026-12-08 UTC" date is GitHub's timestamp of Michael's re-review (`2026-12-08T02:37:24Z`).
+
+**Results (WSL desktop, not the Pi):**
+- `make interface-test`: lint OK, Python 33/33, Node 16/16.
+- `sandbox_check.sh` (user mode): OK.
+- `systemd-analyze verify`: exit 0, and the unit file is unchanged since `6cef52f`.
+- `make` and `make test`: exit 0.
+- **Timing tool against the exporter**, run as a temporary user unit on the manifest-verified soak copies with `CPUQuota=5%`, `MemoryMax=64M` and the real `storage-dump`: `RESULT: 0 failed, 0 not measured`.
+  - first heartbeat 0.000 s after start;
+  - catch-up 56.1 s;
+  - longest `seq` gap 5.0 s, with snapshots advancing during dumps;
+  - `storage-dump` 21,127 records, exit 0, about 1.4 s;
+  - peak memory 12.9 MiB.
+- **Negative cases**, each reported as FAIL:
+  - a paused exporter (19–24 s `seq` gaps);
+  - a `storage-dump` stand-in that exits 3;
+  - a manual restart (different invocation).
+- The soak copy was unchanged, and no test units were left.
+
+**Pending (blocks the merge):**
+- on the Pi, at the new commit: the sandbox check (the exporter changed), the isolated deployment, the timing check, the browser check and the preservation check;
+- Michael's re-review.
+
+None of these has been performed.
