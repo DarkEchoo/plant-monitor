@@ -90,3 +90,44 @@ plant monitor, on branch `cockpit-dashboard` (based on `2ac298a`).
 - **Real data:** the exporter (`--once`) on the verified soak copies still reports 21,127 records (18,108 light, 3,018 soil, `bad=0`).
 
 **Still pending:** Michael's confirmation (item 1), and the Pi checks (`MODE=system` with `STORAGE_DUMP` set to the unit's binary, the browser, and timing, including dump duration and `seq` advancing during a dump).
+
+## Round 3: Pi sandbox check, `RestrictAddressFamilies=none` refused (2026-12-08)
+
+**What happened on the Pi** (Debian 13, systemd 257, `MODE=system`, from a separate checkout of `e3ee037`, against the unit's own `storage-dump`; Jesse ran it):
+- Setup checks passed: `~/plant-monitor` at `v0.1.0` with no local changes; the product unit disabled and inactive; the service's `storage-dump` (SHA-256 `87f9bf44…03f3`) byte-identical to a fresh build from the same sources.
+- The manager **refused `RestrictAddressFamilies=none`**; every other probe passed, as Jesse reported.
+- **The old script still printed OK**, because it only listed refused settings. That was a test weakness: a refused sandbox setting must fail the check.
+
+**Cause, as established locally (WSL, systemd 259):**
+- `systemd-run -p RestrictAddressFamilies=none` fails with "Failed to set unit properties: Invalid argument": the transient-property path does not accept `none`.
+- `systemd.exec(5)` documents `none` for unit files. A runtime unit file with that line verifies, loads, and makes `socket()` fail with EAFNOSUPPORT (97) for AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK.
+- `systemctl show` prints `RestrictAddressFamilies=` (empty) for `none`, the same as no restriction, so only behaviour proves it.
+- An allow-list `AF_UNIX` followed by `~AF_UNIX` also works transiently. It was **not** used, because `systemd.exec(5)` does not document how those two assignments combine.
+
+**Which restriction blocked socket creation in the Pi run:** not `RestrictAddressFamilies=`, because it was never applied. The socket probes were blocked by `SystemCallFilter=~@network-io` (`socket`, `connect` and `socketpair` are in that group), returning the unit's `SystemCallErrorNumber=EPERM` (errno 1). Pending: Jesse to confirm `errno=1` on those lines in the saved Pi output.
+
+**Fix (test only; the unit file is unchanged and keeps the documented `RestrictAddressFamilies=none`):**
+- `sandbox_check.sh` now applies the sandbox from temporary unit files generated from the deployed unit, in `$XDG_RUNTIME_DIR/systemd/user` (user mode) or `/run/systemd/system` (system mode).
+- `systemd-analyze verify` runs on each unit; any message naming it fails the check. The units are loaded with one `daemon-reload`, run once, then stopped and removed.
+- A layer unit with only `RestrictAddressFamilies=` (plus `SystemCallArchitectures=native`) must give EAFNOSUPPORT for all four families. It also reports `socketpair()` (allowed there, as documented).
+- The probe gains `deny:socketpair` (15 checks).
+- In `MODE=user`, the two empty capability settings are listed as not tested. A user manager cannot apply them: such a user unit verifies, then fails to start with status 218 (CAPABILITIES). `MODE=system` skips nothing.
+
+**Fresh-context agent review of the fix:** no blockers. Should-fix items, all fixed:
+- an interrupted start left a unit running: cleanup now stops units first and traps INT/TERM/HUP;
+- `verify` could fail on unrelated units on the Pi: only messages naming the test unit count, and the others are printed;
+- the unsafe-path check missed `$`, `&`, `#` and `;`, and did not cover `STORAGE_DUMP`: one `safe_path()` now covers `HOME`, `STORAGE_DUMP` and the checkout.
+
+A second review pass confirmed all eight items and found four more nits, also fixed: a second Ctrl-C could cut cleanup short (signals are now ignored during cleanup); an unloaded unit is now caught (`LoadState`); and two README sentences. Nits from the first pass, also fixed: stale result values, verify before install, one reload, the README's "which layer answers" text (observed, not guaranteed), the socketpair evidence, and removing only the folders the run created.
+
+**After the fix (WSL, user mode):**
+- `sandbox_check.sh` OK:
+  - 34 settings applied, 2 listed as not tested;
+  - the af layer 4/4 errno 97, and `socketpair` allowed there;
+  - the exporter and probe both `Result=success`;
+  - 13 deny checks BLOCKED (`socket`, `connect` and `socketpair` with errno 1) and 2 need checks ALLOWED.
+- **Interrupt test:** runs interrupted with SIGINT at 0.3, 0.6, 1.0, 1.5 and 2 s left 0 unit files, 0 loaded units and 0 temporary folders.
+- **Path guard:** it accepts a normal path and rejects paths containing space, `$`, `&`, `#`, `%`, `'` and `;`.
+- `make interface-test`: lint OK, Python 27/27, Node 16/16. `systemd-analyze verify` on the deployed unit: exit 0. `make test`: exit 0.
+
+**Pending:** the `MODE=system` rerun on the Pi from the new commit.

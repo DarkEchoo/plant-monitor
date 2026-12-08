@@ -91,7 +91,10 @@ The unit's settings block all of these. The key ones are:
 - `PrivatePIDs=yes`: product processes do not exist in its PID namespace or `/proc`;
 - `SystemCallFilter=~@network-io kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo flock ptrace process_vm_writev process_vm_readv`;
 - `ProtectSystem=strict`, `ProtectHome=read-only`, `ReadOnlyPaths=`;
-- `PrivateNetwork=yes`.
+- `PrivateNetwork=yes`;
+- `RestrictAddressFamilies=none`: `socket()` fails with EAFNOSUPPORT for every family. It does not cover `socketpair()`, which the syscall filter's `@network-io` blocks.
+
+**Which layer answers.** With both layers in force, `socket()` failed with EPERM in our runs (systemd 259, WSL), which is the syscall filter's `SystemCallErrorNumber=EPERM`. Which errno wins depends on the order systemd installs its seccomp filters, so the check does not rely on it. `RestrictAddressFamilies=` is a second, independent layer, so the sandbox check also runs it on its own, where it must give EAFNOSUPPORT (97). That unit also reports, for information, whether `socketpair()` gets through with that setting alone.
 
 `InaccessiblePaths=` hides the lock files and the socket, as defence in
 depth only: a socket created again after the exporter starts would be
@@ -106,15 +109,41 @@ make interface-test NODE=node.exe     # lint, Python exporter tests, Node page t
 bash tests/interface/sandbox_check.sh # the real exporter + attack probe under the unit's sandbox
 ```
 
+`sandbox_check.sh` applies the sandbox from **temporary unit files**
+generated from `plant-monitor-view@.service`, not from `systemd-run -p`.
+Some unit-file syntax is not accepted as a transient property:
+`RestrictAddressFamilies=none` was rejected that way by systemd 257 (Pi,
+system manager) and 259 (WSL, user manager), with "Failed to set unit
+properties: Invalid argument". Loaded from a unit file, the same line works,
+and a check must apply exactly what the deployed file says.
+
+Each generated unit is checked with `systemd-analyze verify` (any message
+naming it fails the check; messages about unrelated units are shown but not
+counted). The three units are installed in `$XDG_RUNTIME_DIR/systemd/user`
+(`MODE=user`) or `/run/systemd/system` (`MODE=system`, runtime only), loaded
+with one `daemon-reload` of that manager (no other unit is started or
+stopped by it; like any reload, it re-reads every unit file), run once, then stopped and removed.
+
+Cleanup also runs on Ctrl-C or SIGTERM, and removes only that run's
+`pm-sandbox-check-<pid>-*.service` units and the folders it created. After a
+SIGKILL, remove any left-over `pm-sandbox-check-*` unit by hand and run
+`daemon-reload`.
+
+`systemctl show` prints `RestrictAddressFamilies=` (empty) both for `none`
+and for no restriction, so the check tests the behaviour instead.
+
 `sandbox_check.sh` exits 0 only if:
-- every forbidden action is blocked and every needed one is allowed;
+- `systemd-analyze verify` reports no message naming a generated unit;
+- `RestrictAddressFamilies=` on its own blocks AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK with EAFNOSUPPORT;
+- every forbidden action is blocked (15 probes, including `socketpair`) and every needed one is allowed;
 - the snapshot is valid and `storage-dump` really ran inside the sandbox;
 - the stand-in product's files are unchanged and its socket received nothing.
 
-Settings the systemd manager refuses are listed: under `systemd --user`,
-`RestrictAddressFamilies=none` and an empty `CapabilityBoundingSet=` cannot
-be passed to a transient unit. `systemd-analyze verify` accepts them in the
-unit file.
+In `MODE=user`, the empty `CapabilityBoundingSet=` and
+`AmbientCapabilities=` are listed as **not tested**. A user manager cannot
+drop capabilities: such a user unit verifies, then fails to start with
+status 218 (CAPABILITIES). `MODE=system` applies every setting and skips
+none.
 
 ## Install on the Pi (Michael; each step is a change to the Pi)
 

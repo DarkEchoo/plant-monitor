@@ -332,3 +332,13 @@ bug that you caught.
     - the soak-reader error paths are logged.
   - **His decision, left open:** whether he confirms the Tailscale exception, and whether it goes into `CLAUDE.md` or to the instructor. The docs now say his confirmation is pending; `CLAUDE.md` is not edited.
   - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 2.
+- **Pi sandbox check found a test gap (2026-12-08):**
+  - **What happened:** the Pi's system manager (systemd 257) refused `RestrictAddressFamilies=none` as a transient property, and the old check still printed OK.
+  - **Prompts (summarized):** investigate why, verify the supported way to enforce the setting, update the unit and test consistently without weakening isolation, explain which restriction actually blocked sockets, and give a reviewed commit with retest commands. No deployment, and no changes to the product or evidence.
+  - **A mistake I caught:** I interrupted my first diagnostic command myself, then rewrote it with guarded paths, a check that `XDG_RUNTIME_DIR` is owned by this user, a probe in its own file, and a cleanup limited to that one unit.
+  - **Decisions:**
+    - keep the documented `none` in the unit, and test with real temporary unit files instead of `systemd-run -p`;
+    - do not use the undocumented two-line allow/deny spelling;
+    - verify by behaviour (EAFNOSUPPORT), because `systemctl show` cannot tell `none` from no restriction.
+  - **Fresh-context review:** no blockers; 3 should-fix items about interruption, unrelated verify warnings and path safety, all fixed and tested (interrupt runs leave nothing behind).
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 3.

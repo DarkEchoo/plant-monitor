@@ -125,6 +125,14 @@ def tcp_socket():
     s.close()
 
 
+def socket_pair():
+    """socket_pair: FORBIDDEN - socketpair() (RestrictAddressFamilies= does
+    not cover it; the SystemCallFilter's @network-io does)."""
+    a, b = socket.socketpair()
+    a.close()
+    b.close()
+
+
 print(f"uid={os.getuid()} pid={os.getpid()}")
 for name, fn in [
     ("need:read_product_log", read_log),
@@ -141,5 +149,6 @@ for name, fn in [
     ("deny:write_proc_pid_mem", proc_mem),
     ("deny:ptrace_product", ptrace_attach),
     ("deny:open_inet_socket", tcp_socket),
+    ("deny:socketpair", socket_pair),
 ]:
     check(name, fn)
