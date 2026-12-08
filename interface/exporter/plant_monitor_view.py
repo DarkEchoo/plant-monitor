@@ -23,6 +23,7 @@ import glob
 import json
 import os
 import re
+import resource
 import select
 import signal
 import subprocess
@@ -36,6 +37,12 @@ RING_LINES = 200                # recent lines kept per log
 TIMELINE_MAX = 50               # fault/recovery events kept
 READ_CHUNK_BYTES = 64 * 1024
 TICK_READ_CAP_BYTES = 1024 * 1024   # bytes read per log per tick
+# Wall time one tick may spend reading logs. Under CPUQuota= every CPU
+# millisecond costs many wall milliseconds, so catch-up is bounded by time,
+# not only by bytes: a snapshot is written every tick (interval + budget
+# stays well under the page's 15 s staleness limit), and catch-up simply
+# takes more ticks. Each log still gets at least one chunk per tick.
+TICK_WORK_BUDGET_S = 2.0
 PARTIAL_CAP_BYTES = 64 * 1024   # an unfinished last line kept at most
 SNAPSHOT_CAP_BYTES = 512 * 1024
 REPORT_CAP_BYTES = 64 * 1024
@@ -160,8 +167,12 @@ class LogFollower:
         self.timeline.clear()
         self.timeline.extend(kept)
 
-    def poll(self):
-        """poll: read what was appended since the last tick."""
+    def poll(self, deadline=None):
+        """poll: read what was appended since the last tick.
+
+        Reads at most TICK_READ_CAP_BYTES, and stops after the first chunk
+        once time.monotonic() reaches `deadline` (None: no time bound).
+        """
         flags = os.O_RDONLY | os.O_CLOEXEC
         noatime = getattr(os, "O_NOATIME", 0)
         try:
@@ -175,10 +186,12 @@ class LogFollower:
             self.exists, self.error, self.inode, self.size = \
                 False, "missing", None, None
             self.offset, self.partial = 0, b""
+            self.catching_up = False     # nothing to catch up; never block dumps
             self.reset_state()
             return
         except OSError as e:
             self.error = f"open: {e.strerror} (errno {e.errno})"
+            self.catching_up = False     # unreadable: reported, never blocks dumps
             return
         try:
             st = os.fstat(fd)
@@ -198,9 +211,12 @@ class LogFollower:
                 self.offset += len(chunk)
                 budget -= len(chunk)
                 self.feed(chunk)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
             self.catching_up = self.offset < st.st_size
         except OSError as e:
             self.error = f"read: {e.strerror} (errno {e.errno})"
+            self.catching_up = False     # unreadable: reported, never blocks dumps
         finally:
             try:
                 os.close(fd)
@@ -476,6 +492,33 @@ def dump_one(dump_bin, path, run_started, should_stop):
     return entry
 
 
+def poll_followers(followers, deadline, first):
+    """poll_followers: one tick's log reading, bounded by `deadline`.
+
+    The starting log rotates (`first`), so a log late in the list is not
+    always the one left with the least time.
+    """
+    n = len(followers)
+    for i in range(n):
+        followers[(first + i) % n].poll(deadline)
+
+
+def usage_fields():
+    """usage_fields: this process's CPU time and peak memory, for heartbeats.
+
+    getrusage works without the kernel's memory cgroup controller (the
+    project Pi boots with cgroup_disable=memory, so MemoryMax= is not
+    enforced there and MemoryPeak is not available). ru_maxrss is in KiB on
+    Linux; for children it is the largest single finished storage-dump.
+    """
+    me = resource.getrusage(resource.RUSAGE_SELF)
+    kids = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return {"cpu_ms": int((me.ru_utime + me.ru_stime) * 1000),
+            "maxrss_kib": me.ru_maxrss,
+            "child_cpu_ms": int((kids.ru_utime + kids.ru_stime) * 1000),
+            "child_maxrss_kib": kids.ru_maxrss}
+
+
 class DumpWorker:
     """DumpWorker: runs storage-dump in a background thread.
 
@@ -492,6 +535,7 @@ class DumpWorker:
         self.thread = None
         self.result = None
         self.started_mono_ns = None
+        self.deferred = False        # due, but waiting for log catch-up
 
     def running(self):
         """running: is a dump in progress?"""
@@ -519,6 +563,11 @@ class DumpWorker:
             note_error("storage_dump", res["error"])
         with self.lock:
             self.result = res
+        files = res.get("files") or []
+        log_event("UNKNOWN", "dump_done", files=len(files),
+                  failed=sum(1 for f in files
+                             if f.get("error") or f.get("exit_status") != 0),
+                  **usage_fields())
 
     def view(self):
         """view: a private copy of the last result plus the running state.
@@ -531,6 +580,7 @@ class DumpWorker:
             res = copy.deepcopy(self.result) if self.result \
                 else {"files": None}
         res["running"] = self.running()
+        res["deferred_for_catch_up"] = self.deferred
         res["started_mono_ns"] = self.started_mono_ns
         return res
 
@@ -760,12 +810,22 @@ def write_snapshot(path, text):
     os.replace(tmp, path)  # OUTPUT-ONLY
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def log_event(label, event, **fields):
-    """log_event: one labelled line on stdout (the journal)."""
+    """log_event: one labelled line on stdout (the journal).
+
+    Called from the main loop and the DumpWorker thread: the whole line,
+    newline included, goes out in one write under a lock, so two lines can
+    never merge in the journal (print() writes text and newline separately).
+    """
     extra = "".join(f" {k}={v}" for k, v in fields.items())
-    print(f"{label} proc=view event={event} mono_ns="
-          f"{time.clock_gettime_ns(time.CLOCK_MONOTONIC)}{extra}",
-          flush=True)
+    line = (f"{label} proc=view event={event} mono_ns="
+            f"{time.clock_gettime_ns(time.CLOCK_MONOTONIC)}{extra}\n")
+    with _LOG_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def parse_args(argv):
@@ -819,13 +879,20 @@ def main(argv=None):
         now = time.monotonic()
         if now >= next_heartbeat:   # before the tick's work: liveness
             log_event(overall_label(followers), "heartbeat", seq=seq,
-                      catching_up=int(any(f.catching_up for f in followers)))
+                      catching_up=int(any(f.catching_up for f in followers)),
+                      **usage_fields())
             next_heartbeat = now + HEARTBEAT_INTERVAL_S
+        poll_followers(followers, now + TICK_WORK_BUDGET_S, seq)
         for f in followers:
-            f.poll()
             note_error(f"log:{f.source}", f.error)
         now = time.monotonic()
-        if now >= next_dump and worker.start():   # never blocks the tick
+        catching_up = any(f.catching_up for f in followers)
+        # No dump while the logs catch up: both would share the unit's CPU
+        # quota, and the dump can run into its deadline (reproduced under a
+        # lower CPU quota on the desktop; the Pi run reported a dump timeout).
+        worker.deferred = now >= next_dump and catching_up and not args.once
+        if now >= next_dump and (args.once or not catching_up) and \
+                worker.start():           # never blocks the tick
             next_dump = now + args.storage_interval_s
         if args.once:
             worker.join(None)       # tests: one complete snapshot

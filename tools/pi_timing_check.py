@@ -6,7 +6,13 @@ Measures what Michael asked for before #41 merges:
   - storage-dump duration (per file and per run);
   - the longest gap between snapshot seq changes, also while a dump runs
     (the page calls the exporter stale after 15 s);
-  - peak memory and CPU time of the unit;
+  - storage-dump errors in ANY snapshot of the window, not only the last;
+  - peak memory, measured without the kernel's memory cgroup controller
+    (the project Pi boots with cgroup_disable=memory, so MemoryMax= is not
+    enforced and MemoryPeak is unavailable there): the main process's
+    VmHWM from /proc/<pid>/status plus the largest finished storage-dump
+    (child_maxrss_kib in the exporter's heartbeat), compared with the
+    unit's 64 MiB budget, and whether the budget is actually enforced;
   - that the product unit's enabled/active state did not change.
 
 It starts, stops and writes nothing: start the exporter unit just before
@@ -33,6 +39,7 @@ import sys
 import time
 
 HEARTBEAT_LIMIT_S = 60.0
+MEMORY_BUDGET_KIB = 64 * 1024      # the unit's MemoryMax=64M, as a target
 PAGE_STALE_S = 15.0
 START_WINDOW_S = 30.0
 MONO_RE = re.compile(r"\bevent=(\w+) mono_ns=(\d+)")
@@ -75,13 +82,49 @@ def unit_state(ctl, unit):
 
 
 def journal_events(jctl, invocation):
-    """journal_events: [(event, mono_ns)] of this unit invocation's lines."""
+    """journal_events: [(event, mono_ns, line)] of this invocation's lines."""
     out = run(jctl + [f"_SYSTEMD_INVOCATION_ID={invocation}", "-o", "cat",
                       "--no-pager"])
     if out is None:
         return None
-    return [(m.group(1), int(m.group(2)))
-            for m in (MONO_RE.search(x) for x in out.splitlines()) if m]
+    return [(m.group(1), int(m.group(2)), x)
+            for x in out.splitlines() for m in [MONO_RE.search(x)] if m]
+
+
+def heartbeat_max(events, field):
+    """heartbeat_max: the largest integer `field=` value in heartbeat and
+    dump_done lines (dump_done is logged right after every dump, so a dump
+    that ends after the last heartbeat is still counted)."""
+    best = None
+    for ev, _ns, line in events or []:
+        m = re.search(rf"\b{field}=(\d+)\b", line) \
+            if ev in ("heartbeat", "dump_done") else None
+        if m:
+            best = max(best or 0, int(m.group(1)))
+    return best
+
+
+def proc_memory_kib(pid):
+    """proc_memory_kib: {VmHWM, VmPeak, VmData, VmRSS} in KiB, or {}."""
+    out = {}
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in ("VmHWM", "VmPeak", "VmData", "VmRSS"):
+                    out[key] = int(rest.split()[0])
+    except (OSError, ValueError, IndexError):
+        return {}
+    return out
+
+
+def memory_controller_enabled():
+    """memory_controller_enabled: is 'memory' among the root cgroup's controllers?"""
+    try:
+        with open("/sys/fs/cgroup/cgroup.controllers", encoding="ascii") as fh:
+            return "memory" in fh.read().split()
+    except OSError:
+        return None
 
 
 def read_snapshot(path):
@@ -101,19 +144,31 @@ def analyse(samples):
       max_seq_gap_s: longest time between observed seq changes (the gap
         still open at the end counts too);
       seq_changes_while_dumping: seq changes seen with storage running;
-      dump_runs: [(running_seen_s, sum of file duration_s)] per finished run.
+      dump_runs: [(running_seen_s, sum of file duration_s)] per finished run;
+      dump_errors: sorted distinct (file, error, exit_status) seen in ANY
+        snapshot, plus ("run", storage error, None) for run-level errors.
     """
     caught_up_ns, last_seq, last_change, max_gap = None, None, None, 0.0
     changes_dumping, runs, run_start, prev_running = 0, [], None, False
+    errors = set()
     for mono, snap in samples:
         logs = snap.get("logs") or {}
         # caught up only with every log present and read to its end: a
         # missing or empty log is "not catching up" without any work done
+        # ...and without a read error (an unreadable log is "not catching
+        # up" too, but it has not been read to its end)
         if caught_up_ns is None and logs and all(
                 v.get("exists") and (v.get("size") or 0) > 0 and
-                not v.get("catching_up") for v in logs.values()):
+                not v.get("catching_up") and not v.get("error") and
+                v.get("offset") == v.get("size") for v in logs.values()):
             caught_up_ns = mono
         st = snap.get("storage") or {}
+        if st.get("error"):
+            errors.add(("run", str(st["error"]), None))
+        for f in st.get("files") or []:
+            if f.get("error") or f.get("exit_status") != 0:
+                errors.add((str(f.get("file")), str(f.get("error")),
+                            f.get("exit_status")))
         running = bool(st.get("running"))
         seq = snap.get("seq")
         if seq != last_seq:
@@ -133,7 +188,8 @@ def analyse(samples):
     if samples and last_change is not None:
         max_gap = max(max_gap, (samples[-1][0] - last_change) / 1e9)
     return {"caught_up_ns": caught_up_ns, "max_seq_gap_s": round(max_gap, 1),
-            "seq_changes_while_dumping": changes_dumping, "dump_runs": runs}
+            "seq_changes_while_dumping": changes_dumping, "dump_runs": runs,
+            "dump_errors": sorted(errors, key=str)}
 
 
 def main(argv=None):
@@ -173,7 +229,8 @@ def main(argv=None):
     print(f"== product unit {args.product_unit}: enabled={product_before[0]} "
           f"active={product_before[1]}")
     props = unit_props(ctl, args.unit, ["ActiveState", "InvocationID",
-                                         "ActiveEnterTimestampMonotonic"])
+                                         "ActiveEnterTimestampMonotonic",
+                                         "MainPID"])
     if props.get("ActiveState") != "active" or not props.get("InvocationID"):
         result(False, f"{args.unit} is not active ({props or 'no properties'})")
         return finish()
@@ -183,8 +240,13 @@ def main(argv=None):
           f"{args.snapshot} every {args.sample_s} s for {args.duration_s} s")
 
     samples, read_errors, before_first = [], 0, 0
+    pid = props.get("MainPID", "0")
+    mem = {}
     end = time.monotonic() + args.duration_s
     while time.monotonic() < end:
+        now_mem = proc_memory_kib(pid) if pid not in ("", "0") else {}
+        for k, v in now_mem.items():
+            mem[k] = max(mem.get(k, 0), v)
         snap, err = read_snapshot(args.snapshot)
         if snap is None and not samples:
             before_first += 1   # the first snapshot is not written yet
@@ -197,8 +259,8 @@ def main(argv=None):
         time.sleep(args.sample_s)
 
     events = journal_events(jctl, props["InvocationID"])
-    start = next((ns for ev, ns in events or [] if ev == "start"), None)
-    beat = next((ns for ev, ns in events or [] if ev == "heartbeat"), None)
+    start = next((ns for ev, ns, _ in events or [] if ev == "start"), None)
+    beat = next((ns for ev, ns, _ in events or [] if ev == "heartbeat"), None)
     if start is None or beat is None:
         result(False, f"start/heartbeat lines not found in the journal "
                       f"(start={start}, heartbeat={beat})")
@@ -237,6 +299,11 @@ def main(argv=None):
         result(a["seq_changes_while_dumping"] > 0,
                f"snapshots kept advancing during dumps "
                f"({a['seq_changes_while_dumping']} seq changes while running)")
+    for name, err, code in a["dump_errors"]:
+        print(f"error seen: storage-dump {name}: error={err} exit={code}")
+    result(not a["dump_errors"],
+           f"no storage-dump error in any of {len(samples)} snapshots "
+           f"({len(a['dump_errors'])} distinct error(s) seen)")
     for name, log in sorted((samples[-1][1].get("logs") or {}).items()):
         print(f"info: log {name}: exists={log.get('exists')} "
               f"size={log.get('size')} offset={log.get('offset')} "
@@ -262,20 +329,26 @@ def main(argv=None):
                                          "NRestarts", "ActiveState",
                                          "InvocationID", "ControlGroup"])
     print("info: " + " ".join(f"{k}={v}" for k, v in sorted(usage.items())))
-    peak, cap = usage.get("MemoryPeak", ""), usage.get("MemoryMax", "")
-    if not peak.isdigit() and usage.get("ControlGroup"):
-        try:    # older systemd: read the cgroup's own counter
-            with open(f"/sys/fs/cgroup{usage['ControlGroup']}/memory.peak",
-                      encoding="ascii") as fh:
-                peak = fh.read().strip()
-            print(f"info: memory.peak from the cgroup: {peak}")
-        except OSError as e:
-            print(f"error: memory.peak: {e}")
-    if peak.isdigit() and cap.isdigit():
-        result(int(peak) < int(cap), f"peak memory {int(peak) / 2**20:.1f} MiB"
-                                     f" (MemoryMax {int(cap) / 2**20:.0f} MiB)")
+    enforced = memory_controller_enabled()
+    print(f"info: memory cgroup controller enabled: {enforced} "
+          f"(MemoryMax= is enforced only if True); MemoryPeak="
+          f"{usage.get('MemoryPeak')!r}")
+    child = heartbeat_max(events, "child_maxrss_kib")
+    print(f"info: main process /proc peaks (KiB): {mem or 'unreadable'}; "
+          f"largest finished storage-dump (heartbeat child_maxrss_kib): {child}")
+    if "VmHWM" not in mem:
+        result(None, f"peak memory: /proc/{pid}/status not readable")
+    elif not child:
+        result(None, "peak memory: no finished storage-dump recorded "
+                     f"(child_maxrss_kib={child}); the dump's memory is unknown")
     else:
-        result(None, f"peak memory (MemoryPeak={peak!r}, MemoryMax={cap!r})")
+        total = mem["VmHWM"] + child
+        result(total < MEMORY_BUDGET_KIB,
+               f"peak memory {total / 1024:.1f} MiB = main VmHWM "
+               f"{mem['VmHWM'] / 1024:.1f} + largest dump {child / 1024:.1f} "
+               f"(upper bound: the dump figure includes the forked exporter, "
+               f"so the exporter is counted twice) vs the 64 MiB budget, "
+               f"{'enforced by MemoryMax' if enforced else 'NOT enforced on this kernel: measured only'}")
     same = usage.get("InvocationID") == props["InvocationID"]
     result(usage.get("NRestarts") == "0" and same and
            usage.get("ActiveState") == "active",

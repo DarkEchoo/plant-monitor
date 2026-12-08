@@ -4,6 +4,7 @@ Run: python3 -I -m unittest discover -s tests/interface -p 'test_*.py'
 (or `make interface-test`). LIVE lines come from the soak evidence
 fixture; every synthetic line is labelled SIMULATED.
 """
+import collections
 import contextlib
 import hashlib
 import io
@@ -507,6 +508,166 @@ class ReReviewTest(unittest.TestCase):
         pmv._LAST_ERRORS.clear()
 
 
+class PiTimingFixTest(unittest.TestCase):
+    """PiTimingFixTest: regressions for the failed Pi timing run (#41)."""
+
+    def setUp(self):
+        """setUp: a fresh folder for each test."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        pmv._ABANDONED.clear()
+
+    def tearDown(self):
+        """tearDown: remove the folder."""
+        self.tmp.cleanup()
+
+    def big_log(self, name, mib):
+        """big_log: a SIMULATED capture log of about `mib` MiB."""
+        path = os.path.join(self.dir, name + ".log")
+        line = ("SIMULATED proc=light event=sample mono_ns=1 lux=5.0 "
+                "valid=1 i2c_status=ok " + "x" * 40 + "\n")
+        write(path, line * (mib * 2**20 // len(line) + 1))
+        return path
+
+    def test_poll_stops_after_one_chunk_past_the_deadline(self):
+        """test_poll_stops_after_one_chunk_past_the_deadline: time-bounded."""
+        f = pmv.LogFollower("light", self.big_log("light", 2),
+                            collections.deque(maxlen=10))
+        f.poll(time.monotonic() - 1)              # deadline already passed
+        self.assertEqual(f.offset, pmv.READ_CHUNK_BYTES)
+        self.assertTrue(f.catching_up)
+        f.poll(None)                              # no time bound: byte cap
+        self.assertEqual(f.offset,
+                         pmv.READ_CHUNK_BYTES + pmv.TICK_READ_CAP_BYTES)
+
+    def test_slow_parsing_cannot_stretch_a_tick(self):
+        """test_slow_parsing_cannot_stretch_a_tick: work stops at the budget.
+
+        Parsing is slowed to 50 ms per 64 KiB chunk (a throttled, slower
+        CPU). Without the time bound, 4 logs x 16 chunks take about 3.2 s.
+        """
+        tl = collections.deque(maxlen=10)
+        fs = [pmv.LogFollower(n, self.big_log(n, 1), tl)
+              for n in ("supervisor", "hub", "light", "soil")]
+        real_feed = pmv.LogFollower.feed
+
+        def slow_feed(follower, chunk):
+            """slow_feed: the real feed after a fixed delay."""
+            time.sleep(0.05)
+            real_feed(follower, chunk)
+        with mock.patch.object(pmv.LogFollower, "feed", slow_feed):
+            start = time.monotonic()
+            pmv.poll_followers(fs, start + 0.3, 0)
+            elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 2.0)   # about 0.5 s; 3.2 s without the bound
+        self.assertTrue(all(f.offset >= pmv.READ_CHUNK_BYTES for f in fs),
+                        "every log must make progress each tick")
+        self.assertTrue(any(f.catching_up for f in fs))
+
+    def test_missing_log_does_not_block_dumps(self):
+        """test_missing_log_does_not_block_dumps: catching_up is cleared."""
+        path = self.big_log("light", 2)
+        f = pmv.LogFollower("light", path, collections.deque(maxlen=10))
+        f.poll(time.monotonic() - 1)              # one chunk: catching up
+        self.assertTrue(f.catching_up)
+        os.unlink(path)
+        f.poll(None)
+        self.assertFalse(f.exists)
+        self.assertFalse(f.catching_up)
+
+    def test_unreadable_log_does_not_block_dumps(self):
+        """test_unreadable_log_does_not_block_dumps: open errors clear it."""
+        path = self.big_log("soil", 2)
+        f = pmv.LogFollower("soil", path, collections.deque(maxlen=10))
+        f.poll(time.monotonic() - 1)
+        self.assertTrue(f.catching_up)
+        with mock.patch.object(pmv.os, "open",
+                               side_effect=PermissionError(13, "denied")):
+            f.poll(None)
+        self.assertIn("open:", f.error)
+        self.assertFalse(f.catching_up)
+
+    def test_rotation_starts_with_a_different_log(self):
+        """test_rotation_starts_with_a_different_log: no log is starved."""
+        order = []
+        tl = collections.deque(maxlen=10)
+        fs = [pmv.LogFollower(n, os.path.join(self.dir, n), tl)
+              for n in ("a", "b", "c")]
+        with mock.patch.object(pmv.LogFollower, "poll",
+                               lambda f, d: order.append(f.source)):
+            pmv.poll_followers(fs, 0, 1)
+            pmv.poll_followers(fs, 0, 2)
+        self.assertEqual(order, ["b", "c", "a", "c", "a", "b"])
+
+    def test_no_dump_while_logs_catch_up(self):
+        """test_no_dump_while_logs_catch_up: dump waits for catch-up."""
+        run = os.path.join(self.dir, "run")
+        data = os.path.join(self.dir, "data")
+        for d in (run, data, os.path.join(self.dir, "home")):
+            os.makedirs(d)
+        os.rename(self.big_log("hub", 5), os.path.join(run, "hub.log"))
+        write(os.path.join(data, "plant-1.log"), "")
+        dump = os.path.join(self.dir, "dump")
+        write(dump, "#!/bin/sh\necho 'SIMULATED summary records=0 bad=0'\n")
+        os.chmod(dump, 0o755)
+        out = os.path.join(self.dir, "snapshot.json")
+        proc = subprocess.Popen(
+            [sys.executable, "-I", SPEC.origin, "--run-dir", run,
+             "--data-dir", data, "--home", os.path.join(self.dir, "home"),
+             "--out", out, "--storage-dump", dump, "--interval-s", "1"],
+            stdout=subprocess.DEVNULL)
+        during, after = [], None
+        try:
+            end = time.monotonic() + 20
+            while time.monotonic() < end and after is None:
+                time.sleep(0.2)
+                try:
+                    with open(out, encoding="utf-8") as fh:
+                        snap = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if snap["logs"]["hub"]["catching_up"]:
+                    during.append(snap["storage"])
+                elif snap["storage"].get("files") is not None:
+                    after = snap["storage"]
+        finally:
+            proc.terminate()
+            rc = proc.wait(timeout=10)
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(len(during), 2, "catch-up was too short to test")
+        for st in during:
+            self.assertFalse(st["running"])
+            self.assertIsNone(st["files"])
+        self.assertTrue(any(st["deferred_for_catch_up"] for st in during),
+                        "the deferral is not visible in the snapshot")
+        self.assertIsNotNone(after, "the dump never ran after catch-up")
+
+    def test_log_event_writes_each_line_in_one_write(self):
+        """test_log_event_writes_each_line_in_one_write: lines never merge."""
+        writes = []
+
+        class Out:
+            """Out: a stdout stand-in that records each write."""
+            def write(self, text):
+                """write: record one write."""
+                writes.append(text)
+
+            def flush(self):
+                """flush: nothing to do."""
+        with mock.patch.object(pmv.sys, "stdout", Out()):
+            pmv.log_event("UNKNOWN", "dump_done", files=1, child_maxrss_kib=5)
+        self.assertEqual(len(writes), 1)
+        self.assertTrue(writes[0].endswith("child_maxrss_kib=5\n"))
+
+    def test_usage_fields(self):
+        """test_usage_fields: CPU and peak memory without a memory cgroup."""
+        u = pmv.usage_fields()
+        self.assertEqual(set(u), {"cpu_ms", "maxrss_kib", "child_cpu_ms",
+                                  "child_maxrss_kib"})
+        self.assertTrue(all(isinstance(v, int) for v in u.values()))
+        self.assertGreater(u["maxrss_kib"], 1024)
+
+
 class TimingCheckTest(unittest.TestCase):
     """TimingCheckTest: the pure analysis of tools/pi_timing_check.py."""
 
@@ -522,7 +683,9 @@ class TimingCheckTest(unittest.TestCase):
     def snap(seq, running=False, catching=False, files=None):
         """snap: a minimal SIMULATED snapshot."""
         return {"seq": seq, "logs": {"hub": {"catching_up": catching,
-                                             "exists": True, "size": 10}},
+                                             "exists": True, "size": 10,
+                                             "offset": 5 if catching else 10,
+                                             "error": None}},
                 "storage": {"running": running, "files": files or []}}
 
     def test_gaps_dumps_and_catch_up(self):
@@ -550,6 +713,42 @@ class TimingCheckTest(unittest.TestCase):
         empty["logs"]["hub"]["size"] = 0
         a = self.tc.analyse([(0, missing), (10**9, empty)])
         self.assertIsNone(a["caught_up_ns"])
+
+    def test_dump_error_in_an_earlier_snapshot_is_reported(self):
+        """test_dump_error_in_an_earlier_snapshot_is_reported: not only last.
+
+        The desktop emulation (CPUQuota=1%) had a timeout in the first dump
+        and a clean last one; the old check judged only the last snapshot.
+        """
+        s = 10**9
+        bad = [{"file": "plant-1.log", "error": "timeout", "exit_status": None}]
+        good = [{"file": "plant-1.log", "error": None, "exit_status": 0}]
+        a = self.tc.analyse([(0, self.snap(1, files=bad)),
+                             (5 * s, self.snap(2, files=good))])
+        self.assertEqual(a["dump_errors"], [("plant-1.log", "timeout", None)])
+
+    def test_heartbeat_max_and_proc_memory(self):
+        """test_heartbeat_max_and_proc_memory: memory without a memory cgroup."""
+        events = [("heartbeat", 1, "LIVE proc=view event=heartbeat mono_ns=1 "
+                                   "seq=1 child_maxrss_kib=900"),
+                  ("heartbeat", 2, "LIVE proc=view event=heartbeat mono_ns=2 "
+                                   "seq=2 child_maxrss_kib=1200"),
+                  ("error", 3, "UNKNOWN proc=view event=error child_maxrss_kib=9")]
+        self.assertEqual(self.tc.heartbeat_max(events, "child_maxrss_kib"), 1200)
+        late = events + [("dump_done", 4, "UNKNOWN proc=view event=dump_done "
+                                          "mono_ns=4 child_maxrss_kib=1500")]
+        self.assertEqual(self.tc.heartbeat_max(late, "child_maxrss_kib"), 1500)
+        self.assertIsNone(self.tc.heartbeat_max([], "child_maxrss_kib"))
+        mem = self.tc.proc_memory_kib(os.getpid())
+        self.assertGreater(mem["VmHWM"], 1024)
+        self.assertEqual(self.tc.proc_memory_kib(2**22 + 7), {})
+
+    def test_read_error_is_not_caught_up(self):
+        """test_read_error_is_not_caught_up: an unread log cannot pass."""
+        broken = self.snap(1)
+        broken["logs"]["hub"].update(error="read: I/O error (errno 5)",
+                                     offset=4)
+        self.assertIsNone(self.tc.analyse([(0, broken)])["caught_up_ns"])
 
     def test_open_gap_at_the_end_counts(self):
         """test_open_gap_at_the_end_counts: a stalled exporter is caught."""

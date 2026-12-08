@@ -60,14 +60,21 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - Per-child heartbeat age is not logged by the supervisor. The page shows the age of each program's last log line instead.
   - If the supervisor is killed without writing `supervisor_exit`, its children still show their last logged state; the systemd unit state in the header is then the reliable signal.
   - The timeline is sorted by `mono_ns`, which is only comparable within one boot.
+  - The page does not yet show `storage.deferred_for_catch_up`; while a dump waits for catch-up it says "storage-dump has not finished a run yet". The flag is in the snapshot JSON. (Left for a later change so the page installed for the Pi retest stays identical.)
   - **A hung `storage-dump` cannot be killed.** The sandbox forbids signals, so a dump past its limit is abandoned: its pipes are closed and it stays alive until it exits or the service stops. While one is alive, no new dump starts and the page shows the error, so at most one is left over (it counts against `TasksMax=8`). It is reaped as soon as it ends.
   - The page shows readings as CURRENT only after it has seen the snapshot's `seq` change. When it opens, readings are UNKNOWN for up to one exporter tick (5 s), and become STALE if no change is seen within 15 s.
 - **Cost limits:**
-  - The exporter polls every 5 s and reads at most 1 MiB per log per tick. On a WSL desktop, catching up a copy of the 29 MB soak logs took 12 ticks and 14 MiB of memory; this has **not** been measured on the Pi yet.
+  - The exporter polls every 5 s. Each tick reads at most 1 MiB per log **and** stops reading after 2 s of wall time (`TICK_WORK_BUDGET_S`), after at least one 64 KiB chunk per log; the starting log rotates each tick. Under `CPUQuota=5%` each CPU millisecond costs about 20 ms of wall time, so a byte limit alone let one catch-up tick outlast the page's 15 s staleness limit on a slower CPU (the failed Pi timing run at `416f1b6`). With the time bound, a snapshot is still written every tick and catch-up just takes more ticks.
+  - **No `storage-dump` starts while any log is catching up**, so the two never share the CPU quota (`--once`, used by tests, is the exception). The snapshot shows this as `storage.deferred_for_catch_up`. A missing or unreadable log does not count as catching up, so it cannot hold dumps back.
+  - **Not yet shown on the Pi:** whether a dump on its own, after catch-up, fits its 30 s per-file limit. The dump's CPU also counts against the 5% quota (30 s allows about 1.5 s of CPU). The desktop emulation at 0.5% passed; the Pi retest decides.
   - It keeps at most 200 lines per log and 50 timeline events. The 512 KiB snapshot cap is enforced by trimming in steps (log lines, then report text, then storage tails).
   - `storage-dump` runs every 5 min on the 8 newest storage files, **in a background thread**, so a slow dump never delays a snapshot (the page shows "running" and the previous result). Each dump has a 30 s limit per file and 60 s per run. It waits for output with `select()`, so a silent hang is caught, and a stop request is noticed within 1 s.
-  - The startup heartbeat is logged before the first tick's work, and the first `storage-dump` waits for the second tick. Read, list and `/proc` failures go to the journal when they start, change or clear.
-  - Service limits: `Nice=19`, idle I/O class, `CPUQuota=5%`, `MemoryMax=64M`.
+  - The startup heartbeat is logged before the first tick's work, and the first `storage-dump` waits for the second tick and for catch-up to finish. Read, list and `/proc` failures go to the journal when they start, change or clear.
+  - Service limits: `Nice=19`, idle I/O class, `CPUQuota=5%`, `MemoryMax=64M`, `TasksMax=8`.
+  - **`MemoryMax=64M` is not enforced on the project Pi.** Its kernel boots with `cgroup_disable=memory`, so the memory controller is off: systemd cannot apply `MemoryMax=` and has no `MemoryPeak`. The line stays because it applies wherever the controller is on. On this Pi memory is **measured, not contained**:
+    - each heartbeat, and a `dump_done` line after every dump, logs `maxrss_kib` (the exporter's own peak RSS, from `getrusage`) and `child_maxrss_kib` (the largest finished `storage-dump`). The child figure is an **upper bound**: Linux records the forked copy of the exporter before `exec`, so it is at least the exporter's own size;
+    - `tools/pi_timing_check.py` samples `VmHWM`, `VmPeak` and `VmData` of the main process from `/proc/<pid>/status`, adds the child bound, compares the sum with the 64 MiB budget, and says whether that budget is enforced. The sum counts the exporter twice, so it errs high. RSS does not include page cache, which `MemoryMax=` would count, so the two "64 MiB" figures are not the same measure. If no dump has finished, memory is NOT MEASURED.
+  - **Proposed containment without changing the kernel or rebooting** (not applied; it needs the Pi's measured values first): a per-process data limit, `LimitDATA=` (`RLIMIT_DATA`, enforced by the kernel without cgroups and inherited by `storage-dump`), set from the Pi's measured `VmData` with a margin. `LimitAS=` is unsuitable: on the desktop the exporter's virtual size (`VmPeak`, mostly thread stacks) was about 160 MiB while its resident peak was about 20 MiB. The exporter's own structures stay bounded by the caps above either way.
   - The page reads only while visible, and skips a tick while a read is still running.
 
 ## Why the exporter needs a sandbox (tested)
@@ -219,11 +226,11 @@ Each numbered step is a change to the Pi unless it says read-only.
    sudo systemctl daemon-reload
    ```
 8. **Timing check: start the exporter, then measure right away** (read-only
-   after the start; about 10 minutes):
+   after the start; about 15 minutes, because the first dump waits for catch-up):
    ```sh
    sudo -v && sudo systemctl start plant-monitor-view@<product-user>.service &&
    python3 -I tools/pi_timing_check.py --unit plant-monitor-view@<product-user>.service \
-       --product-unit plant-monitor@<product-user>.service --duration-s 600 |
+       --product-unit plant-monitor@<product-user>.service --duration-s 900 |
        tee ~/pm-pr41-timing-$(date +%Y%m%d-%H%M%S).txt
    ```
    Run it as the product user, not as root: only its journal read uses
@@ -235,7 +242,8 @@ Each numbered step is a change to the Pi unless it says read-only.
    - the longest gap between snapshot `seq` changes, which must stay under
      the page's 15 s, including while a dump runs;
    - that `storage-dump` exited 0 on every file with no error;
-   - peak memory (under `MemoryMax=64M`), and no restart of any kind;
+   - that no snapshot in the window shows a `storage-dump` error (not only the last);
+   - peak memory from `/proc` and the heartbeats against the 64 MiB budget, stating whether the budget is enforced (on the project Pi it is not), and no restart of any kind;
    - that the product unit's state did not change.
 
    Also check that `/run/plant-monitor-view/snapshot.json` is

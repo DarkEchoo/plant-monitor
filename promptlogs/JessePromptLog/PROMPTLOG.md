@@ -361,3 +361,21 @@ bug that you caught.
   - **Correction of an earlier plan:** the browser and timing checks were planned for after merge. Michael requires them before merge, so the README now describes an isolated, runtime-only PR deployment.
   - **Not done:** nothing has been installed on the Pi or run there for this round.
   - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 5.
+- **Failed Pi timing run at `416f1b6` (2026-12-08):**
+  - **Prompts (summarized):**
+    - investigate the snapshot stalls and the dump timeout read-only first, without weakening the 15 s freshness requirement or raising timeouts;
+    - measure memory honestly on a kernel with `cgroup_disable=memory`, with no kernel change or reboot;
+    - stop only the exporter and check preservation;
+    - record the failure on #41, fix with regression tests and review, and give a consolidated retest;
+    - no merge, and the product is not started.
+  - **Findings:**
+    - catch-up was bounded by bytes, not time;
+    - under the 5% CPU limit that made ticks outlast 15 s on a slower CPU, and a dump started during catch-up missed its deadline;
+    - my timing check had a false PASS: it judged the dump only by the last snapshot;
+    - `MemoryMax=` isn't enforced on the Pi.
+  - **Mistakes and corrections:**
+    - an early code comment said the dump failure was "seen on the Pi" when only the desktop emulation had shown it; corrected;
+    - Jesse rejected my first mutation runner (a shared folder deleted unguarded, and `grep` deciding the result). The rewrite uses a fresh `mktemp -d` per run, guarded cleanup, `pipefail`, a timeout, and unittest's exit status.
+  - **Fresh-context review:** two passes. One blocker (a missing log could block dumps forever) and five other problems, all fixed.
+  - **Not done:** the Pi retest. No measured Pi values are recorded, because only summaries were pasted.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 6.

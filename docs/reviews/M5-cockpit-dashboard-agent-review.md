@@ -226,3 +226,67 @@ Nits acted on: the tool runs as the product user instead of root, and it moved f
 - Michael's re-review.
 
 None of these has been performed.
+
+## Round 6: failed Pi timing run at `416f1b6`, and the fix (2026-12-08)
+
+**The Pi run, as Jesse reported it.** It was run from the isolated PR deployment (runtime exporter unit, product `disabled inactive`), and the agent has only his summaries; the raw logs stay on the Pi, so no measured values are recorded here.
+- `tools/pi_timing_check.py` **failed**: snapshot stalls past the page's 15 s staleness limit, and a `storage-dump` timeout.
+- Read-only diagnostics, taken before stopping the exporter, showed heavy CPU-quota throttling.
+- The kernel boots with `cgroup_disable=memory`. So **`MemoryMax=64M` is not enforced on this Pi** and memory was **not measured**.
+- Only the exporter was then stopped, and the preservation check passed.
+- Recorded on #41 (comment 7505626812).
+
+**Investigation (desktop; Pi evidence pending the retest):**
+- **Cost profile:** parsing all 27.7 MiB of soak logs costs about 0.6 s of CPU (0.021 s per MiB), and a steady-state tick about 0.5 ms (building the 190 KiB snapshot included). The worst catch-up tick took 91 ms of CPU: up to 1 MiB from each of 4 logs, bounded by bytes, not time.
+- **Why that hurts:** under `CPUQuota=5%`, each CPU millisecond costs about 20 ms of wall time, and the Pi 3 runs Python several times slower. One catch-up tick can therefore outlast 15 s. A dump started during catch-up also shares the quota, and misses its 30 s deadline.
+- **Emulation of a slower CPU** (`CPUQuota=0.5%`, 1 s period), old exporter (`416f1b6`) vs fixed:
+
+| | old `416f1b6` | fixed |
+|---|---|---|
+| longest gap between snapshot `seq` changes | **30.0 s (FAIL)** | 6.0 s |
+| `storage-dump` errors in any snapshot | **timeout in the first dump** | none |
+| catch-up | 152 s | 139–177 s |
+| throttled periods | 192 / 227 | 153 / 221 |
+
+**Fix (exporter; the page and unit file are unchanged, so the copies already installed on the Pi stay valid):**
+- **Catch-up bounded by time:** each tick reads logs for at most 2 s of wall time (`TICK_WORK_BUDGET_S`), after at least one 64 KiB chunk per log. The starting log rotates each tick.
+- **No dump during catch-up:** no `storage-dump` starts while a log is catching up (`--once` excepted), shown in the snapshot as `storage.deferred_for_catch_up`. A missing or unreadable log does not count as catching up.
+- **Usage logging:** heartbeats, and a `dump_done` line after every dump, carry `getrusage` CPU time and peak RSS for the exporter and its largest finished dump.
+- **Atomic log lines:** `log_event` writes each line in one write, under a lock, because it now runs from two threads.
+
+**Timing check (`tools/pi_timing_check.py`):**
+- **A false PASS fixed:** it judged `storage-dump` only by the last snapshot, so the desktop 1% emulation passed despite a timeout in its first dump. It now fails on a dump error in **any** snapshot.
+- **Catch-up:** it now requires every log to be present, without an error, and read to its end.
+- **Memory without the memory controller:** it measures the main process's `VmHWM` from `/proc` plus the largest dump's peak from the journal, compares the sum with the 64 MiB budget, and states whether the budget is enforced. If no dump has finished, memory is NOT MEASURED.
+
+**Memory, honestly:**
+- On this Pi, memory is measured, not contained.
+- The dump figure is an upper bound: Linux records the forked exporter before `exec`.
+- **Proposed, not applied:** a `LimitDATA=` per-process limit (`RLIMIT_DATA`, kernel-enforced without cgroups), set from the Pi's measured `VmData` with a margin. `LimitAS=` is unsuitable: on the desktop, the virtual size was about 160 MiB against about 20 MiB resident.
+- No kernel change and no reboot.
+
+**Fresh-context review:**
+- **Pass 1:** one blocker and three should-fix items, all fixed.
+  - **The blocker:** a log that went missing mid-catch-up stayed "catching up" and would have blocked every dump.
+  - **A false PASS on memory:** a dump finishing after the last heartbeat counted as 0 MiB. Fixed with the `dump_done` line.
+  - **Deferral not visible:** there was no flag in the snapshot.
+  - **Overclaiming:** the README now says the Pi steady-state dump is unproven.
+- **Pass 2** confirmed the fixes and found two problems they introduced, both fixed:
+  - log lines from two threads could merge;
+  - a read error could count as caught up.
+- **Left as a known gap:** the page doesn't yet show the deferral flag, so that the installed page stays identical for the retest.
+
+**Results (desktop, not the Pi):**
+- `make interface-test`: lint OK, Python 44/44, Node 16/16.
+- **Mutation runner** (fresh scratch copies, unittest exit status): the unmodified copy passed. Removing the time bound, the dump deferral, or the missing-log fix was each caught by the expected test(s), and the working tree was unchanged.
+- `sandbox_check.sh` (user mode) OK.
+- The unit file and page are unchanged since `416f1b6`.
+- `make test` exits 0.
+- **Final emulation (0.5%):** `0 failed, 0 not measured`. Longest gap 6.0 s, no dump error, catch-up 177 s, memory 39.1 MiB as an upper bound.
+
+**Pending (blocks the merge):** the Pi retest of the fixed commit:
+- `MODE=system` sandbox check;
+- the 900 s timing check, which must end `0 failed, 0 not measured`;
+- the browser check;
+- the preservation check;
+- Michael's review.
