@@ -167,6 +167,58 @@ export function soilInterpretation(advice) {
     return lines;
 }
 
+/*
+ * LIGHT_BANDS: descriptive illumination bands, one per factor of ten,
+ * from the reference illuminance table in Wikipedia's "Lux" article
+ * (citing Schlyter, NOAO, OSHA 1926.56 and EN 12464): civil twilight
+ * 3.4 lx; living room 50, hallway 80; very dark overcast day 100, office
+ * 320-500; overcast day 1,000; full daylight 10,000-25,000, direct sun
+ * 32,000+. They describe illumination only, not whether a plant gets
+ * enough light. Edit this table (and deploy/cockpit/README.md) to change
+ * them; each band runs from minLux up to the next band's minLux.
+ */
+export const LIGHT_BANDS = Object.freeze([
+    Object.freeze({ minLux: 0, label: "very dim" }),
+    Object.freeze({ minLux: 10, label: "dim" }),
+    Object.freeze({ minLux: 100, label: "moderate" }),
+    Object.freeze({ minLux: 1000, label: "bright" }),
+    Object.freeze({ minLux: 10000, label: "very bright" }),
+]);
+
+/* LIGHT_SATURATED_MLX: the driver's largest value, raw count 65535
+ * (PLANT_LIGHT_SATURATED_MLX in include/analysis/plant_analysis.h). */
+export const LIGHT_SATURATED_MLX = 54612500;
+
+/* lightBand: the band label of a valid millilux reading, or null. */
+export function lightBand(sample) {
+    if (!sample || !sample.valid || sample.unit !== "millilux" ||
+        typeof sample.value !== "number" || sample.value < 0)
+        return null;
+    if (sample.value >= LIGHT_SATURATED_MLX) return "very bright (at the sensor's limit)";
+    let label = null;
+    for (const b of LIGHT_BANDS)
+        if (sample.value >= b.minLux * 1000) label = b.label;   // integer millilux, exact edges
+    return label;
+}
+
+/*
+ * relativeMoisture: the hub analysis's relative moisture, if it provides
+ * one (soil_relative_moisture_pct, a whole number 0-100, on its advice
+ * line): { text, fromHub } (fromHub: the text comes from the advice line,
+ * a percentage or an unreadable value). Absent -> "Calibration needed"; any other value
+ * is shown as unreadable, not guessed. The page never computes a
+ * percentage: that belongs to the hub's analysis, from measured dry and
+ * wet references.
+ */
+export function relativeMoisture(advice) {
+    const v = advice ? advice.soil_relative_moisture_pct : undefined;
+    if (!present(v))
+        return { text: "Calibration needed (no measured dry and wet soil references)", fromHub: false };
+    if (!/^(100|[1-9]?[0-9])$/.test(String(v)))
+        return { text: `hub value unreadable (${String(v).slice(0, 16)})`, fromHub: true };
+    return { text: `${v}% relative moisture (hub analysis; not volumetric water content)`, fromHub: true };
+}
+
 /* lightTotal: the hub's 24-hour light total in lux-hours, or null. */
 export function lightTotal(advice) {
     if (!advice || !present(advice.light_mlx_hours_24h)) return null;

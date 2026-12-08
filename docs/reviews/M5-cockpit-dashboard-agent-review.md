@@ -367,3 +367,37 @@ Jesse approved the proposal before coding.
 - on the Pi: page reinstall, exporter restart, brief snapshot check and preservation (`pm-pr41-readings.sh`);
 - the browser checks;
 - Michael's re-review.
+
+## Round 9: brightness bands and "Calibration needed" for soil (2026-12-08)
+
+**Request (Jesse):** readable descriptions beside the values. Jesse approved the proposal before coding.
+
+**Light:**
+- **Bands:** a descriptive band per factor of ten (`LIGHT_BANDS` in `parse.js`, documented in the README): very dim < 10 lx ≤ dim < 100 ≤ moderate < 1,000 ≤ bright < 10,000 ≤ very bright.
+- **Source:** the reference illuminance table in Wikipedia's "Lux" article.
+- **Sensor limit:** at `PLANT_LIGHT_SATURATED_MLX` (54,612.5 lx) the label is "very bright (at the sensor's limit)".
+- **Caveat on the page:** the bands describe illumination only, not whether a plant gets enough light, and the ±20% factor makes readings near a band edge ambiguous.
+- **Unchanged:** lux, millilux and the raw count stay visible.
+
+**Soil, "relative moisture %":**
+- **No suitable calibration exists.** The searches covered `main`, every Michael branch and the 48-hour soak results. The only references (air 322, moist about 850) are documented as not being dry and wet points. On an air-to-moist scale, the soak's own readings would come out at about 103%.
+- **What the page shows:** "Calibration needed" by default.
+- **Hub field:** a percentage appears only if the hub's analysis writes `soil_relative_moisture_pct` (a whole number from 0 to 100) on its advice line. Any other value shows as unreadable. In both cases the text carries the advice line's own data label and freshness, because the value doesn't come from the row's sample.
+- **The page computes nothing.** Any future calculation belongs in Michael's hub analysis (one pipeline).
+- **Michael's measurements:** the README lists what he needs: dry and wet references with bursts and reinsertions, a separation check, and records.
+
+**Fresh-context review:**
+- Pass 1: no blockers; 2 should-fix items, both fixed.
+  - A hub percentage on a LIVE/CURRENT row lacked the advice's own label and freshness.
+  - The 0–100 check accepted values like 150.
+- Pass 1 nits, also fixed: the soil validity guard, the source of the soak figures, and edge tests.
+- Pass 2: all fixes confirmed.
+  - **Fixed:** an unreadable hub value now carries the label and freshness bracket too.
+  - **Left as a recorded limitation:** the soak figures (806–951, median 866) were computed by the agent from a read-only copy of `soil.log`, which isn't in the repository.
+
+**Results:** `make interface-test`: lint OK, Python 47/47, Node 28/28. `sandbox_check.sh` (user mode) OK. `make test` exits 0. The exporter and unit file are unchanged since `a63255c`, so deploying this is page-only and needs no exporter restart.
+
+**Pending:**
+- on the Pi: `pm-pr41-readings.sh` (`a63255c`), then the page-only script, preservation, and the browser checks;
+- Michael's re-review;
+- the dry and wet soil references (Michael).

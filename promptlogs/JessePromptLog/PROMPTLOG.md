@@ -397,3 +397,8 @@ bug that you caught.
   - **Fresh-context review:** two passes; 3 should-fix items and 3 nits fixed.
   - **Not done:** the Pi deployment and the browser checks.
   - Details: review record, round 8.
+- **Brightness bands and soil calibration (2026-12-08):**
+  - **Request:** readable light bands, and a relative moisture % only from measured dry and wet references; proposal first.
+  - **Agent findings:** no suitable soil references exist anywhere, so the page shows "Calibration needed". A future percentage is to come from Michael's hub analysis; the page only displays it. Bands are sourced from the Wikipedia "Lux" reference table.
+  - **Review:** two passes; 2 should-fix items and 4 nits fixed.
+  - **Not done:** the Pi deployment and the browser checks.

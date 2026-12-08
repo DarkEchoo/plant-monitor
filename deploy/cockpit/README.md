@@ -91,6 +91,56 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - **Proposed containment without changing the kernel or rebooting** (not applied; it needs the Pi's measured values first): a per-process data limit, `LimitDATA=` (`RLIMIT_DATA`, enforced by the kernel without cgroups and inherited by `storage-dump`), set from the Pi's measured `VmData` with a margin. `LimitAS=` is unsuitable: on the desktop the exporter's virtual size (`VmPeak`, mostly thread stacks) was about 160 MiB while its resident peak was about 20 MiB. The exporter's own structures stay bounded by the caps above either way.
   - The page reads only while visible, and skips a tick while a read is still running.
 
+## Readable sensor values (page only)
+
+The "Latest readings" card keeps the measured values (lux with the stored
+millilux and the BH1750 raw count; soil raw counts), validity, Pi wall
+time, clock trust and freshness. It adds plain-language descriptions:
+
+**Light bands** (`LIGHT_BANDS` in `interface/cockpit/plant-monitor/parse.js`;
+change the table there and here, through a reviewed PR). Each band runs from
+its lower edge up to the next band's edge. They follow the reference
+illuminance table in Wikipedia's "Lux" article (citing Schlyter, NOAO,
+OSHA 1926.56 and EN 12464), one band per factor of ten:
+
+| Label | Range | Reference values in the range |
+|---|---|---|
+| very dim | under 10 lx | dark limit of civil twilight 3.4 lx |
+| dim | 10 to under 100 lx | public areas 20–50, living room 50, hallway 80 |
+| moderate | 100 to under 1,000 lx | very dark overcast day 100, office lighting 320–500 |
+| bright | 1,000 to under 10,000 lx | overcast day 1,000 |
+| very bright | 10,000 lx and up | full daylight 10,000–25,000, direct sun 32,000+ |
+
+- At the driver's maximum (raw 65535, 54,612.5 lx; `PLANT_LIGHT_SATURATED_MLX`), the label is "very bright (at the sensor's limit)".
+- The bands **describe illumination only**. They do not say whether a particular plant gets enough light; that needs the plant's light target in the hub analysis, which is still unset.
+- Lux uses the datasheet's typical factor (about ±20%, no reference meter), so a reading near a band edge could belong to either band.
+
+**Soil: relative moisture %.** The page never computes a percentage. It shows
+one only when the hub's analysis writes `soil_relative_moisture_pct=<0-100>`
+on its advice line, from measured dry and wet references. That field does not
+exist yet. Until it does, the page shows **"Calibration needed (no measured dry
+and wet soil references)"**. The value would be a *relative* moisture, not
+volumetric water content.
+
+- **Why the current references are not enough** (`docs/reviews/M4-sensor-calibration-results.md`):
+  - air, 322 counts, is "not a moisture point";
+  - moist, about 850, is "not proven to be wet or saturated";
+  - no dry-soil reading exists.
+  
+  The 48-hour soak's 3,018 valid soil readings (806–951, median 866; computed by the agent from the soak's `soil.log`, a read-only copy of the evidence) would come out at about 103% on an air-to-moist scale.
+- **Measurements Michael needs** (same method and evidence rules as on December 3):
+  1. **Dry reference:**
+     - the same potting mix, fully dried and packed into a cup to about the pot's density;
+     - the probe at the pot's depth;
+     - a 20-reading `sensor-diag` burst, repeated after 3 reinsertions;
+     - the median recorded.
+  2. **Wet reference:**
+     - the same mix, watered until water drains out, then left for about 30 minutes;
+     - the same bursts and reinsertions.
+  3. **Separation:** wet − dry should be well above the single-reading spread in soil (SD about 30 counts), for example at least 10 times it. Otherwise a percentage mostly shows noise.
+  4. **Records:** date, mix, depth, temperature, the evidence files and a manifest. Note the unresolved soil firmware range.
+- **The calculation belongs in the hub's analysis** (`src/analysis/`), so light and soil keep one analysis pipeline. The page only displays the result.
+
 ## Why the exporter needs a sandbox (tested)
 
 The exporter runs as the product's user only to read the 0700 folders

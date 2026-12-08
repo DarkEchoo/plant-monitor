@@ -9,7 +9,8 @@
  */
 import {
     labelBadge, bootRelation, readingFreshness, storageStage, sameReading,
-    formatReading, failedText, soilInterpretation, lightTotal, adviceFreshness, formatAge, formatBytes, snapshotFreshness, processRows,
+    formatReading, failedText, soilInterpretation, lightTotal, adviceFreshness,
+    lightBand, relativeMoisture, formatAge, formatBytes, snapshotFreshness, processRows,
     displayedFreshness, formatWallNs, observeSeq, ageNs,
     filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
 } from "./parse.js";
@@ -174,7 +175,8 @@ function renderProcesses(s) {
  * readingRow: one table row for a capture sample (the latest valid reading
  * or the latest failed attempt), with its own timestamp and freshness.
  */
-function readingRow(s, sensor, kind, sample, boot, stageText) {
+function readingRow(s, hub, sensor, kind, sample, boot, stageText) {
+    const advice = hub.advice || null;
     const fresh = displayedFreshness(
         readingFreshness(sample, s.system.mono_ns, s.intervals_ns[sensor], boot),
         exporterFreshness(), state.readError);
@@ -182,7 +184,7 @@ function readingRow(s, sensor, kind, sample, boot, stageText) {
         sensor,
         kind,
         sample ? badge(sample.label) : "—",
-        kind === "latest failed" ? failedText(sample) : formatReading(sample),
+        kind === "latest failed" ? failedText(sample) : valueText(s, hub, sensor, sample, advice),
         sample ? (sample.valid ? badge("valid", "ok") : badge("INVALID", "bad")) : "—",
         sample ? `${formatWallNs(sample.wall_ns)} (${sample.clock_trust ?? "clock trust unknown"})` : "—",
         sample ? badge(fresh.state, fresh.state.toLowerCase()) : "—",
@@ -190,6 +192,23 @@ function readingRow(s, sensor, kind, sample, boot, stageText) {
         stageText,
         fresh.state,
     ];
+}
+
+/* valueText: a reading's value with its plain-language description. */
+function valueText(s, hub, sensor, sample, advice) {
+    const v = formatReading(sample);
+    if (!sample) return v;
+    if (sensor === "light") {
+        const band = lightBand(sample);
+        return band ? `${v} · ${band}` : v;
+    }
+    if (sensor === "soil" && sample.valid) {
+        const rm = relativeMoisture(advice);
+        // a hub percentage comes from the advice line, not this sample:
+        // it carries the advice's own data label and freshness
+        return `${v} · relative moisture %: ${rm.text}${rm.fromHub ? ` [${adviceWhen(s, hub, advice)}]` : ""}`;
+    }
+    return v;
 }
 
 /* adviceWhen: the hub advice line's data label and freshness, as text. */
@@ -221,8 +240,8 @@ function renderReadings(s) {
             return `${sameReading(sample, accepted) ? "this reading" : "latest hub record (seq " + accepted.source_sequence + ")"}: ` +
                 (stage === "stored" ? `stored (synced through #${hub.store_sync.last_sequence})` : "accepted through the socket, not yet stored");
         };
-        rows.push(readingRow(s, sensor, "latest valid", cap.last_valid, boot, stageFor(cap.last_valid)));
-        rows.push(readingRow(s, sensor, "latest failed", cap.last_failed, boot, stageFor(cap.last_failed)));
+        rows.push(readingRow(s, hub, sensor, "latest valid", cap.last_valid, boot, stageFor(cap.last_valid)));
+        rows.push(readingRow(s, hub, sensor, "latest failed", cap.last_failed, boot, stageFor(cap.last_failed)));
     });
     const anyCurrent = rows.some(r => r[r.length - 1] === "CURRENT");
     rows.forEach(r => r.pop());
@@ -230,7 +249,8 @@ function renderReadings(s) {
     const notes = [];
     if (!anyCurrent)
         notes.push(el("p", "pm-error", "None of these readings is current: they are the last ones recorded in the logs (or there are none), not live measurements."));
-    notes.push(el("p", "pm-note", "Light: lux from the BH1750 datasheet's typical factor (raw count ÷ 1.2), not checked against a reference meter (about ±20%). Soil: raw capacitance counts, not a percentage."));
+    notes.push(el("p", "pm-note", "Light: lux from the BH1750 datasheet's typical factor (raw count ÷ 1.2), not checked against a reference meter (about ±20%). The band (very dim < 10 lx ≤ dim < 100 ≤ moderate < 1,000 ≤ bright < 10,000 ≤ very bright) describes illumination only, not whether this plant gets enough light; near a band edge the ±20% means either band."));
+    notes.push(el("p", "pm-note", "Soil: raw capacitance counts. A relative moisture % appears only when the hub's analysis provides it from measured dry and wet references; it is not volumetric water content. Until then: Calibration needed."));
     if (advice) {
         const when = adviceWhen(s, hub, advice);
         const total = lightTotal(advice);

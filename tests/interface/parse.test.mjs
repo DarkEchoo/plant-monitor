@@ -6,6 +6,7 @@ import {
     labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
     formatReading, formatAge, snapshotFreshness, processRows, filterLines,
     bootRelation, failedText, soilInterpretation, lightTotal, adviceFreshness,
+    LIGHT_BANDS, LIGHT_SATURATED_MLX, lightBand, relativeMoisture,
     unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
 } from "../../interface/cockpit/plant-monitor/parse.js";
 
@@ -233,4 +234,51 @@ test("advice freshness: same rules as readings, never current from a dead export
     assert.equal(adviceFreshness(adv, "same", 150 * S, ok, "read error").state, "UNKNOWN");
     assert.equal(adviceFreshness(adv, "earlier", 150 * S, dead, null).state, "STALE");
     assert.equal(adviceFreshness({ mono_ns: "none" }, "same", 150 * S, ok, null).state, "UNKNOWN");
+});
+
+test("light bands: decade edges from the cited reference table", () => {
+    assert.deepEqual(LIGHT_BANDS.map(b => [b.label, b.minLux]),
+        [["very dim", 0], ["dim", 10], ["moderate", 100], ["bright", 1000], ["very bright", 10000]]);
+    const band = mlx => lightBand({ valid: true, unit: "millilux", value: mlx });
+    assert.equal(band(0), "very dim");
+    assert.equal(band(9999), "very dim");
+    assert.equal(band(10000), "dim");            // 10 lx: lower edge belongs to the band
+    assert.equal(band(99999), "dim");
+    assert.equal(band(100000), "moderate");
+    assert.equal(band(644167), "moderate");      // the soak's latest reading
+    assert.equal(band(999999), "moderate");
+    assert.equal(band(1000000), "bright");
+    assert.equal(band(10000000), "very bright");
+    assert.equal(band(LIGHT_SATURATED_MLX - 1), "very bright");
+    assert.equal(band(LIGHT_SATURATED_MLX), "very bright (at the sensor's limit)");
+    assert.equal(LIGHT_SATURATED_MLX, 54612500);   // include/analysis/plant_analysis.h
+});
+
+test("light band only for a valid light reading", () => {
+    assert.equal(lightBand(null), null);
+    assert.equal(lightBand({ valid: false, unit: "millilux", value: null }), null);
+    assert.equal(lightBand({ valid: true, unit: "raw_counts", value: 500 }), null);
+    assert.equal(lightBand({ valid: true, unit: "millilux", value: -1 }), null);
+});
+
+test("relative moisture: calibration needed unless the hub provides it", () => {
+    const need = { text: "Calibration needed (no measured dry and wet soil references)", fromHub: false };
+    assert.deepEqual(relativeMoisture(null), need);
+    assert.deepEqual(relativeMoisture({ soil: "AT_MOIST_REF", soil_median_counts: "881",
+        soil_air_ref_counts: "322", soil_moist_ref_counts: "850" }), need);   // never computed here
+    assert.deepEqual(relativeMoisture({ soil_relative_moisture_pct: "none" }), need);
+    for (const ok of ["0", "42", "100"])
+        assert.deepEqual(relativeMoisture({ soil_relative_moisture_pct: ok }),
+            { text: `${ok}% relative moisture (hub analysis; not volumetric water content)`, fromHub: true });
+    for (const bad of ["101", "150", "007", "55.5", "-1", "abc"]) {
+        const r = relativeMoisture({ soil_relative_moisture_pct: bad });
+        assert.equal(r.fromHub, true, bad);   // shown with the advice's label and freshness
+        assert.equal(r.text, `hub value unreadable (${bad})`);
+    }
+});
+
+test("light band: non-integer and non-finite values", () => {
+    const band = v => lightBand({ valid: true, unit: "millilux", value: v });
+    assert.equal(band(9999.5), "very dim");
+    assert.equal(band(NaN), null);
 });
