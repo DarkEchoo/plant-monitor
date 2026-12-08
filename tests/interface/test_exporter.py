@@ -60,6 +60,58 @@ def tree_state(root):
     return out
 
 
+class ReadingSplitTest(unittest.TestCase):
+    """ReadingSplitTest: latest valid and latest failed samples are kept
+    apart, with their raw values and units, and reset with each run."""
+
+    VALID = ("LIVE sensor=soil event=sample seq=7 valid=1 value=925 "
+             "unit=raw_counts raw_count=925 stage=NONE i2c=OK errno=0 "
+             "rejected_value=none wall_ns=20 mono_ns=10 clock_trust=TRUSTED")
+    FAILED = ("LIVE sensor=soil event=sample seq=8 valid=0 value=none "
+              "unit=raw_counts raw_count=none stage=READ i2c=IO errno=121 "
+              "rejected_value=none wall_ns=40 mono_ns=30 clock_trust=TRUSTED")
+
+    def feed(self, d, line):
+        """feed: one capture line into a capture state dict."""
+        label, f = pmv.parse_line(line)
+        pmv.take_capture(d, f.get("event"), label, f)
+
+    def test_failed_attempt_keeps_the_last_valid_reading(self):
+        """test_failed_attempt_keeps_the_last_valid_reading: both shown."""
+        d = {}
+        self.feed(d, self.VALID)
+        self.feed(d, self.FAILED)
+        self.assertEqual(d["last_valid"]["value"], 925)
+        self.assertEqual(d["last_valid"]["raw_count"], 925)
+        self.assertEqual(d["last_valid"]["unit"], "raw_counts")
+        self.assertEqual(d["last_valid"]["seq"], 7)
+        self.assertFalse(d["last_failed"]["valid"])
+        self.assertIsNone(d["last_failed"]["value"])
+        self.assertEqual(d["last_failed"]["errno"], 121)
+        self.assertEqual(d["last_failed"]["stage"], "READ")
+        self.assertEqual(d["sample"]["seq"], 8)      # newest attempt, as before
+
+    def test_light_keeps_millilux_and_raw_count(self):
+        """test_light_keeps_millilux_and_raw_count: measured values kept."""
+        d = {}
+        line = next(x for x in live_lines() if "event=sample seq=1 " in x)
+        self.feed(d, line)
+        self.assertEqual(d["last_valid"]["value"], 628333)
+        self.assertEqual(d["last_valid"]["unit"], "millilux")
+        self.assertEqual(d["last_valid"]["raw_count"], 754)
+        self.assertNotIn("last_failed", d)
+
+    def test_a_new_run_forgets_the_previous_runs_readings(self):
+        """test_a_new_run_forgets_the_previous_runs_readings: per run."""
+        d = {}
+        self.feed(d, self.VALID)
+        self.feed(d, self.FAILED)
+        self.feed(d, "LIVE sensor=soil event=hub_sink_open pid=5 "
+                     "boot_id=b mono_ns=50")
+        self.assertNotIn("last_valid", d)
+        self.assertNotIn("last_failed", d)
+
+
 class ParseLineTest(unittest.TestCase):
     """ParseLineTest: labels and key=value fields."""
 

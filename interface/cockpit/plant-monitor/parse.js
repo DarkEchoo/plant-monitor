@@ -23,6 +23,19 @@ export function bootMatches(snapshotBootId, logBootId) {
         snapshotBootId === logBootId;
 }
 
+/*
+ * bootRelation: "same" when both boot IDs are known and equal, "earlier"
+ * when both are known and differ (a log can only come from this boot or an
+ * earlier one), else "unknown".
+ */
+export function bootRelation(snapshotBootId, logBootId) {
+    if (bootMatches(snapshotBootId, logBootId)) return "same";
+    if (typeof snapshotBootId === "string" && snapshotBootId.length > 0 &&
+        typeof logBootId === "string" && logBootId.length > 0)
+        return "earlier";
+    return "unknown";
+}
+
 /* ageNs: now minus then on CLOCK_MONOTONIC, or null if not comparable. */
 export function ageNs(nowMonoNs, thenMonoNs) {
     if (typeof nowMonoNs !== "number" || typeof thenMonoNs !== "number")
@@ -35,12 +48,16 @@ export function ageNs(nowMonoNs, thenMonoNs) {
 /*
  * readingFreshness: CURRENT, STALE or UNKNOWN for a capture's latest
  * sample, with the reason. Age uses mono_ns only (the Pi's wall clock is
- * untrusted without a network), and only within the same boot.
+ * untrusted without a network), and only within the same boot. `boot` is
+ * true or "same", "earlier" (STALE: a reading from an earlier boot can
+ * never be current; its age is not comparable), or false / "unknown".
  */
-export function readingFreshness(sample, nowMonoNs, intervalNs, bootOk) {
+export function readingFreshness(sample, nowMonoNs, intervalNs, boot) {
     if (!sample)
         return { state: "UNKNOWN", ageS: null, reason: "no reading" };
-    if (!bootOk)
+    if (boot === "earlier")
+        return { state: "STALE", ageS: null, reason: "from an earlier boot" };
+    if (boot !== true && boot !== "same")
         return { state: "UNKNOWN", ageS: null, reason: "different or unknown boot" };
     const age = ageNs(nowMonoNs, sample.mono_ns);
     if (age === null)
@@ -80,13 +97,83 @@ export function sameReading(sample, accepted) {
         accepted.mono_ns >= sample.mono_ns;
 }
 
-/* formatReading: a value with its unit; millilux is also shown as lux. */
+/*
+ * formatReading: a value with its unit; millilux is also shown as lux
+ * (the capture's datasheet-typical conversion, raw count / 1.2), with the
+ * stored millilux and the sensor's raw count kept visible.
+ */
 export function formatReading(sample) {
     if (!sample || typeof sample.value !== "number")
         return "none";
-    if (sample.unit === "millilux")
-        return `${(sample.value / 1000).toFixed(3)} lux (${sample.value} millilux)`;
+    if (sample.unit === "millilux") {
+        const raw = typeof sample.raw_count === "number" ? `, raw ${sample.raw_count}` : "";
+        return `${(sample.value / 1000).toFixed(3)} lux (${sample.value} millilux${raw})`;
+    }
     return `${sample.value} ${sample.unit || "(no unit)"}`;
+}
+
+/*
+ * failedText: why an attempt failed (never a usable value), or a note if
+ * none. A value the capture rejected (e.g. out of range) is shown with its
+ * unit and marked as rejected, not used.
+ */
+export function failedText(sample) {
+    if (!sample) return "none in this run";
+    const parts = [`i2c ${sample.i2c ?? "unknown"}`];
+    if (sample.errno) parts.push(`errno ${sample.errno}`);
+    if (sample.stage) parts.push(`stage ${sample.stage}`);
+    if (sample.rejected_value && sample.rejected_value !== "none")
+        parts.push(`rejected value ${sample.rejected_value} ${sample.unit || "(no unit)"} (not used)`);
+    return `no value: ${parts.join(", ")}`;
+}
+
+/* present: an advice field that holds a value (the hub writes "none"). */
+function present(v) {
+    return v !== undefined && v !== null && v !== "" && v !== "none";
+}
+
+/* HUB_ADVICE_PERIOD_NS: the hub writes advice every 60 s (include/hub/hub.h). */
+export const HUB_ADVICE_PERIOD_NS = 60e9;
+
+/*
+ * adviceFreshness: the hub advice line's freshness, by the same rules as a
+ * reading: STALE after STALE_FACTOR advice periods or from an earlier boot,
+ * and never CURRENT unless the snapshot itself is CURRENT.
+ */
+export function adviceFreshness(advice, boot, nowMonoNs, snapshotFresh, readError) {
+    const sample = advice && present(advice.mono_ns) ? { mono_ns: Number(advice.mono_ns) } : null;
+    return displayedFreshness(
+        readingFreshness(sample, nowMonoNs, HUB_ADVICE_PERIOD_NS, boot),
+        snapshotFresh, readError);
+}
+
+/*
+ * soilInterpretation: the hub's own soil analysis from its advice line,
+ * repeated as text. Nothing is computed here: no percentage, no threshold.
+ */
+export function soilInterpretation(advice) {
+    if (!advice || !advice.soil) return [];
+    const lines = [];
+    if (present(advice.soil_median_counts))
+        lines.push(`hub median of ${present(advice.soil_readings_used) ? advice.soil_readings_used : "?"} readings: ` +
+            `${advice.soil_median_counts} raw counts → ${advice.soil}` +
+            (present(advice.soil_trend) ? ` (trend ${advice.soil_trend})` : ""));
+    else
+        lines.push(`hub soil state: ${advice.soil}`);
+    if (present(advice.soil_air_ref_counts) && present(advice.soil_moist_ref_counts))
+        lines.push(`measured references: air ${advice.soil_air_ref_counts}, ` +
+            `moist about ${advice.soil_moist_ref_counts} raw counts`);
+    if (present(advice.soil_note)) lines.push(advice.soil_note);
+    return lines;
+}
+
+/* lightTotal: the hub's 24-hour light total in lux-hours, or null. */
+export function lightTotal(advice) {
+    if (!advice || !present(advice.light_mlx_hours_24h)) return null;
+    const luxH = Number(advice.light_mlx_hours_24h) / 1000;   // millilux-hours
+    if (!Number.isFinite(luxH)) return null;
+    return `last 24 complete hours: ${luxH.toFixed(1)} lux-hours, ` +
+        `${advice.light_coverage_pct_24h ?? "?"}% covered (${advice.light ?? "not judged"})`;
 }
 
 /* formatAge: seconds as "12 s", "4 min 3 s", "2 h 5 min", "3 d 1 h". */
@@ -122,6 +209,8 @@ export function formatBytes(n) {
  */
 export function displayedFreshness(readingFresh, snapshotFresh, readError) {
     if (snapshotFresh.state === "CURRENT" && !readError) return readingFresh;
+    if (readingFresh.state === "STALE" && readingFresh.ageS === null)
+        return readingFresh;
     if (readingFresh.state === "STALE")
         return { state: "STALE", ageS: null, reason: `older than ${formatAge(readingFresh.ageS)} (exporter not updating)` };
     return { state: "UNKNOWN", ageS: null, reason: "exporter not updating: reading age unknown" };

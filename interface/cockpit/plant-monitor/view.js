@@ -8,8 +8,8 @@
  * shown with textContent, never as HTML.
  */
 import {
-    labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
-    formatReading, formatAge, formatBytes, snapshotFreshness, processRows,
+    labelBadge, bootRelation, readingFreshness, storageStage, sameReading,
+    formatReading, failedText, soilInterpretation, lightTotal, adviceFreshness, formatAge, formatBytes, snapshotFreshness, processRows,
     displayedFreshness, formatWallNs, observeSeq, ageNs,
     filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
 } from "./parse.js";
@@ -170,39 +170,82 @@ function renderProcesses(s) {
     section("pm-processes", table(["Process", "State", "PID", "Restarts", "Hangs", "Degraded", "Last exit", "Last log line"], rows), note);
 }
 
-/* renderReadings: latest light and soil readings with their stage. */
+/*
+ * readingRow: one table row for a capture sample (the latest valid reading
+ * or the latest failed attempt), with its own timestamp and freshness.
+ */
+function readingRow(s, sensor, kind, sample, boot, stageText) {
+    const fresh = displayedFreshness(
+        readingFreshness(sample, s.system.mono_ns, s.intervals_ns[sensor], boot),
+        exporterFreshness(), state.readError);
+    return [
+        sensor,
+        kind,
+        sample ? badge(sample.label) : "—",
+        kind === "latest failed" ? failedText(sample) : formatReading(sample),
+        sample ? (sample.valid ? badge("valid", "ok") : badge("INVALID", "bad")) : "—",
+        sample ? `${formatWallNs(sample.wall_ns)} (${sample.clock_trust ?? "clock trust unknown"})` : "—",
+        sample ? badge(fresh.state, fresh.state.toLowerCase()) : "—",
+        !sample ? "—" : fresh.ageS === null ? fresh.reason : formatAge(fresh.ageS),
+        stageText,
+        fresh.state,
+    ];
+}
+
+/* adviceWhen: the hub advice line's data label and freshness, as text. */
+function adviceWhen(s, hub, advice) {
+    const f = adviceFreshness(advice, bootRelation(s.system.boot_id, hub.boot_id),
+        s.system.mono_ns, exporterFreshness(), state.readError);
+    const age = f.ageS === null ? f.reason : `${formatAge(f.ageS)} old`;
+    return `${labelBadge(advice.label)}, ${f.state}${age ? ": " + age : ""}`;
+}
+
+/*
+ * renderReadings: for each sensor the latest VALID reading and, apart from
+ * it, the latest FAILED attempt, each with its time and freshness; then the
+ * hub's own light and soil analysis, repeated as text.
+ */
 function renderReadings(s) {
     const hub = (s.logs.hub && s.logs.hub.state) || {};
-    const rows = ["light", "soil"].map(sensor => {
+    const rows = [];
+    ["light", "soil"].forEach(sensor => {
         const cap = (s.logs[sensor] && s.logs[sensor].state) || {};
-        const sample = cap.sample;
-        const bootOk = bootMatches(s.system.boot_id, cap.boot_id);
-        const fresh = displayedFreshness(
-            readingFreshness(sample, s.system.mono_ns, s.intervals_ns[sensor], bootOk),
-            exporterFreshness(), state.readError);
+        const boot = bootRelation(s.system.boot_id, cap.boot_id);
         const accepted = hub.accepted && hub.accepted[sensor];
         const stage = storageStage(accepted, hub.store_sync);
-        const same = sameReading(sample, accepted);
-        const stageText = stage === "none" ? "not seen by the hub"
-            : `${same ? "this reading" : "latest hub record (seq " + accepted.source_sequence + ")"}: ` +
-              (stage === "stored" ? `stored (synced through #${hub.store_sync.last_sequence})` : "accepted through the socket, not yet stored");
-        return [
-            sensor,
-            sample ? badge(sample.label) : "—",
-            formatReading(sample),
-            sample ? (sample.valid ? badge("valid", "ok") : badge("INVALID", "bad")) : "—",
-            sample ? `${sample.i2c}${sample.errno ? " errno " + sample.errno : ""}` : "—",
-            sample ? `${formatWallNs(sample.wall_ns)} (${sample.clock_trust ?? "clock trust unknown"})` : "—",
-            badge(fresh.state, fresh.state.toLowerCase()),
-            fresh.ageS === null ? fresh.reason : formatAge(fresh.ageS),
-            stageText,
-        ];
+        // stage of the newest attempt, shown on the row that holds it
+        const stageFor = sample => {
+            if (!sample || !cap.sample || sample.seq !== cap.sample.seq ||
+                sample.mono_ns !== cap.sample.mono_ns) return "—";
+            if (stage === "none") return "not seen by the hub";
+            return `${sameReading(sample, accepted) ? "this reading" : "latest hub record (seq " + accepted.source_sequence + ")"}: ` +
+                (stage === "stored" ? `stored (synced through #${hub.store_sync.last_sequence})` : "accepted through the socket, not yet stored");
+        };
+        rows.push(readingRow(s, sensor, "latest valid", cap.last_valid, boot, stageFor(cap.last_valid)));
+        rows.push(readingRow(s, sensor, "latest failed", cap.last_failed, boot, stageFor(cap.last_failed)));
     });
+    const anyCurrent = rows.some(r => r[r.length - 1] === "CURRENT");
+    rows.forEach(r => r.pop());
     const advice = hub.advice;
+    const notes = [];
+    if (!anyCurrent)
+        notes.push(el("p", "pm-error", "None of these readings is current: they are the last ones recorded in the logs (or there are none), not live measurements."));
+    notes.push(el("p", "pm-note", "Light: lux from the BH1750 datasheet's typical factor (raw count ÷ 1.2), not checked against a reference meter (about ±20%). Soil: raw capacitance counts, not a percentage."));
+    if (advice) {
+        const when = adviceWhen(s, hub, advice);
+        const total = lightTotal(advice);
+        if (total) notes.push(el("p", "pm-note", `Light, hub analysis (${when}): ${total}.`));
+        soilInterpretation(advice).forEach((line, i) =>
+            notes.push(el("p", "pm-note", `${i === 0 ? `Soil, hub analysis (${when}): ` : ""}${line}`)));
+        notes.push(el("p", "pm-note", "No dry point has been measured, so there is no dry threshold, no watering trigger and no moisture percentage."));
+        notes.push(el("p", "pm-note", `Latest advice (${when}): ${advice.advice || "—"}${advice.uncalibrated ? " · uncalibrated: " + advice.uncalibrated : ""}`));
+    } else {
+        notes.push(el("p", "pm-note", "No advice line yet, so no soil interpretation."));
+    }
+    notes.push(el("p", "pm-note", "Each row has its own time. Measured = capture 'sample' line. Accepted = hub 'accepted' line. Stored = covered by a later 'store_sync' (after fdatasync). Verified = storage-dump below."));
     section("pm-readings",
-        table(["Sensor", "Data", "Value", "Validity", "I2C", "Measured (Pi wall clock)", "Freshness", "Age", "Storage"], rows),
-        el("p", "pm-note", advice ? `Latest advice (${advice.label}): ${advice.advice || "—"}${advice.uncalibrated ? " · uncalibrated: " + advice.uncalibrated : ""}` : "No advice line yet."),
-        el("p", "pm-note", "Measured = capture 'sample' line. Accepted = hub 'accepted' line (arrived through the socket). Stored = covered by a later 'store_sync' (after fdatasync). Verified = storage-dump below."));
+        table(["Sensor", "Reading", "Data", "Value", "Validity", "Measured (Pi wall clock)", "Freshness", "Age", "Storage"], rows),
+        ...notes);
 }
 
 /* renderTimeline: recent fault and recovery events, oldest first. */

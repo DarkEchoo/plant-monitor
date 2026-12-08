@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
     labelBadge, bootMatches, readingFreshness, storageStage, sameReading,
     formatReading, formatAge, snapshotFreshness, processRows, filterLines,
+    bootRelation, failedText, soilInterpretation, lightTotal, adviceFreshness,
     unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
 } from "../../interface/cockpit/plant-monitor/parse.js";
 
@@ -149,4 +150,87 @@ test("#41 review: a live exporter becomes CURRENT once seq changes", () => {
     assert.equal(snap.state, "CURRENT");
     assert.equal(displayedFreshness({ state: "CURRENT", ageS: 3 }, snap, null).state, "CURRENT");
     assert.equal(snapshotFreshness(seen.lastChangeMs, t0 + 5001 + SNAPSHOT_STALE_MS, seen.firstReadMs).state, "STALE");
+});
+
+test("boot relation: same, earlier or unknown", () => {
+    assert.equal(bootRelation(BOOT, BOOT), "same");
+    assert.equal(bootRelation(BOOT, "other"), "earlier");
+    assert.equal(bootRelation(BOOT, undefined), "unknown");
+    assert.equal(bootRelation("", ""), "unknown");
+});
+
+test("freshness: a reading from an earlier boot is STALE, never current", () => {
+    const r = readingFreshness({ mono_ns: 1 }, 2, 10, "earlier");
+    assert.equal(r.state, "STALE");
+    assert.equal(r.ageS, null);
+    assert.equal(r.reason, "from an earlier boot");
+    // still STALE (not UNKNOWN) when the exporter is not updating
+    const shown = displayedFreshness(r, { state: "STALE" }, null);
+    assert.equal(shown.state, "STALE");
+    assert.equal(shown.reason, "from an earlier boot");
+    // an unknown boot stays UNKNOWN
+    assert.equal(readingFreshness({ mono_ns: 1 }, 2, 10, "unknown").state, "UNKNOWN");
+});
+
+test("readings keep raw values and units", () => {
+    assert.equal(formatReading({ value: 644167, unit: "millilux", raw_count: 773 }),
+        "644.167 lux (644167 millilux, raw 773)");
+    assert.equal(formatReading({ value: 925, unit: "raw_counts", raw_count: 925 }),
+        "925 raw_counts");
+    assert.equal(formatReading({ value: null, unit: "raw_counts" }), "none");
+});
+
+test("a failed attempt shows its cause, never a value", () => {
+    const t = failedText({ valid: false, value: null, i2c: "IO", errno: 121,
+        stage: "READ", rejected_value: "none" });
+    assert.equal(t, "no value: i2c IO, errno 121, stage READ");
+    assert.equal(failedText({ valid: false, i2c: "OK", errno: 0, stage: "RANGE",
+        rejected_value: "4000", unit: "raw_counts" }),
+        "no value: i2c OK, stage RANGE, rejected value 4000 raw_counts (not used)");
+    assert.equal(failedText(null), "none in this run");
+});
+
+test("soil interpretation only repeats the hub's analysis", () => {
+    const advice = { soil: "AT_MOIST_REF", soil_median_counts: "881",
+        soil_readings_used: "5", soil_air_ref_counts: "322",
+        soil_moist_ref_counts: "850", soil_trend: "STABLE",
+        soil_note: "Soil is at the moist reference, so no water is needed now." };
+    const lines = soilInterpretation(advice);
+    assert.deepEqual(lines, [
+        "hub median of 5 readings: 881 raw counts → AT_MOIST_REF (trend STABLE)",
+        "measured references: air 322, moist about 850 raw counts",
+        "Soil is at the moist reference, so no water is needed now.",
+    ]);
+    for (const l of lines) assert.doesNotMatch(l, /%/);
+    assert.deepEqual(soilInterpretation({ advice: "UNCALIBRATED" }), []);
+    assert.deepEqual(soilInterpretation(null), []);
+});
+
+test("light total from the hub, in lux-hours", () => {
+    assert.equal(lightTotal({ light_mlx_hours_24h: "5694097", light_coverage_pct_24h: "99",
+        light: "TARGET_UNSET" }),
+        "last 24 complete hours: 5694.1 lux-hours, 99% covered (TARGET_UNSET)");
+    assert.equal(lightTotal({}), null);
+});
+
+test("soil interpretation ignores fields the hub wrote as none", () => {
+    assert.deepEqual(soilInterpretation({ soil: "COLLECTING", soil_median_counts: "none",
+        soil_readings_used: "0", soil_trend: "UNKNOWN", soil_air_ref_counts: "322",
+        soil_moist_ref_counts: "850", soil_note: "Soil is collecting readings (3 in 10 min are needed)." }), [
+        "hub soil state: COLLECTING",
+        "measured references: air 322, moist about 850 raw counts",
+        "Soil is collecting readings (3 in 10 min are needed).",
+    ]);
+    assert.equal(lightTotal({ light_mlx_hours_24h: "none" }), null);
+});
+
+test("advice freshness: same rules as readings, never current from a dead exporter", () => {
+    const ok = { state: "CURRENT" }, dead = { state: "STALE" };
+    const adv = { mono_ns: String(100 * S) };
+    assert.equal(adviceFreshness(adv, "same", 150 * S, ok, null).state, "CURRENT");
+    assert.equal(adviceFreshness(adv, "same", 221 * S, ok, null).state, "STALE");   // > 2 x 60 s
+    assert.equal(adviceFreshness(adv, "same", 150 * S, dead, null).state, "UNKNOWN");
+    assert.equal(adviceFreshness(adv, "same", 150 * S, ok, "read error").state, "UNKNOWN");
+    assert.equal(adviceFreshness(adv, "earlier", 150 * S, dead, null).state, "STALE");
+    assert.equal(adviceFreshness({ mono_ns: "none" }, "same", 150 * S, ok, null).state, "UNKNOWN");
 });

@@ -389,3 +389,11 @@ bug that you caught.
   - **Not available:** raw logs were not pasted, so no measured values are recorded.
   - **Agent:** added an inspect-first mode, a typed restart confirmation, no repeated steps and exact rollback to `pm-pr41-lan.sh`. Documented that memory is measured but not cgroup-enforced, and that the exporter unit is runtime-only.
   - **Pending:** browser checks (Jesse over Tailscale, Michael over the LAN) and Michael's re-review; not merged.
+- **Readable readings (2026-12-08):**
+  - **Request:** lux and soil counts with only the existing calibrated interpretation; latest valid apart from latest failed; historical data never shown as current; proposal first, then tests, desktop emulation, a brief Pi check, and preservation.
+  - **Mistakes and corrections:**
+    - a ×1000 error in the lux-hours conversion, caught by the new test;
+    - deleted one emulation's output before reading it; reran with the output kept.
+  - **Fresh-context review:** two passes; 3 should-fix items and 3 nits fixed.
+  - **Not done:** the Pi deployment and the browser checks.
+  - Details: review record, round 8.

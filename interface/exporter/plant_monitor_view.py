@@ -350,10 +350,13 @@ def take_hub(d, event, label, f):
 
 
 def take_capture(d, event, label, f):
-    """take_capture: track one capture's run and its latest reading."""
+    """take_capture: track one capture's run, its latest attempt
+    ("sample"), and apart from it the latest valid reading and the latest
+    failed attempt of this run, each with its raw values and unit."""
     mono = to_int(f.get("mono_ns"))
     if event == "hub_sink_open":
-        for k in ("sample", "exit", "hub_counts"):
+        for k in ("sample", "last_valid", "last_failed", "exit",
+                  "hub_counts"):
             d.pop(k, None)
         d.update({"run_start_mono_ns": mono, "pid": to_int(f.get("pid")),
                   "boot_id": f.get("boot_id"), "samples": 0,
@@ -370,7 +373,10 @@ def take_capture(d, event, label, f):
             "value": to_int(f.get("value")), "unit": f.get("unit"),
             "i2c": f.get("i2c"), "errno": to_int(f.get("errno")),
             "stage": f.get("stage"),
-            "rejected_value": f.get("rejected_value")}
+            "rejected_value": f.get("rejected_value"),
+            "raw_count": to_int(f.get("raw_count"))}
+        d["last_valid" if d["sample"]["valid"] else "last_failed"] = \
+            d["sample"]
     elif event == "hub_drop":
         d["hub_drops"] = d.get("hub_drops", 0) + 1
     elif event in ("exit", "hub_counts"):

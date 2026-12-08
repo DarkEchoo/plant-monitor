@@ -315,3 +315,55 @@ All Pi results here are **as Jesse reported them**. The agent saw no raw logs, s
   - **LAN:** any device on the LAN can reach the Cockpit login page. Only the password protects it, and `plantviewer` is the only account meant to log in. The LAN address should be reserved by DHCP.
   - **SSH:** `plantviewer` can still log in over SSH, since password authentication is on. The `DenyUsers` restriction is proposed, not applied.
   - **Certificate:** Cockpit's certificate is self-signed, so each browser must compare the SHA-256 fingerprint with the Pi's before accepting it.
+
+## Round 8: readable sensor measurements (2026-12-08)
+
+**Request (Jesse):**
+- show light in lux and soil in counts, with only the calibrated interpretation that exists;
+- keep the latest valid reading apart from the latest failed attempt;
+- never imply that the historical soak data is current;
+- reuse the snapshot and the `storage-dump` interface; stay read-only.
+
+Jesse approved the proposal before coding.
+
+**Jesse's browser observation** (reported, not seen by the agent): the storage table shows 21,127 records (18,108 light, 3,018 soil), `bad=0`, exit 0. The other browser checks are still pending.
+
+**Change:**
+- **Exporter:** `take_capture` also keeps `last_valid` and `last_failed` per capture run, with `raw_count` added. They reset on `hub_sink_open`. `sample` is unchanged.
+- **Page, "Latest readings" card:** two rows per sensor, "latest valid" and "latest failed", each with its own Pi wall time, clock trust, validity, freshness and age.
+  - **Light:** lux, plus the stored millilux and raw count. A note explains the datasheet-typical ÷ 1.2 factor (about ±20%, no reference meter).
+  - **Soil:** raw counts, plus the hub's own analysis only: state, median of N readings, the measured air (322) and moist (about 850) references, trend and note. A note states that there is no dry point, no threshold and no percentage.
+  - **Failed attempts:** shown as a cause ("no value: i2c …, errno …, stage …"); a rejected value is marked "(not used)".
+- **Historical data:**
+  - a reading from an earlier boot is **STALE**, reason "from an earlier boot", with no age (the monotonic clock can't compare across boots); this was UNKNOWN before;
+  - the advice line follows the same rules (60 s hub period) and carries its data label;
+  - a banner says none of the readings is current when no row is CURRENT.
+
+**Tests:**
+- Python: valid and failed split, raw values kept, reset per run.
+- Node: boot relation, earlier boot STALE even with a stopped exporter, raw values, failed text, soil interpretation repeating the hub and ignoring `none`, lux-hours, advice freshness.
+- No existing test was weakened. The old boolean `bootOk` assertions still pass.
+- The lux-hours test caught a ×1000 unit error in the agent's first version (÷1e6 instead of ÷1000); fixed.
+
+**Performance** (desktop, not the Pi):
+- Per-line parsing over all 63,388 real capture lines: 3.90 µs before, 3.91 µs after.
+- Single emulation at `CPUQuota=0.5%`: `0 failed, 0 not measured`, longest gap 8.0 s.
+- Two concurrent old-vs-new pairs: gaps 8/7 s and 9/8 s; catch-up varied both ways (256/198 s, 297/379 s).
+  - In the second pair **both** versions hit the 30 s dump timeout while two copies ran at once. That isn't a regression, but it confirms that the dump is tight under the quota.
+  - The agent deleted the first pair's output before reading which checks failed, then reran with the output kept.
+- Final snapshot: 196 KB, not trimmed.
+
+**Fresh-context review:**
+- Pass 1: no blockers, 3 should-fix items, all fixed:
+  - fields the hub writes as `none` displayed as values;
+  - advice text could freeze as fresh after the exporter stopped;
+  - analysis notes lacked the data label.
+- Pass 1 nits, also fixed: the rejected-value wording, row matching by `mono_ns`, and the banner wording.
+- Pass 2: all fixes confirmed, with no regressions.
+
+**Results:** `make interface-test`: lint OK, Python 47/47, Node 24/24. `sandbox_check.sh` (user mode) OK. `make test` exits 0. The unit file is unchanged.
+
+**Pending:**
+- on the Pi: page reinstall, exporter restart, brief snapshot check and preservation (`pm-pr41-readings.sh`);
+- the browser checks;
+- Michael's re-review.
