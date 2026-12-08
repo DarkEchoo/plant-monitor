@@ -384,3 +384,8 @@ bug that you caught.
   - **Decision (Jesse):** the Pi is on Michael's network; the whole LAN may reach the Cockpit login.
   - **Change:** an optional `zz-lan.conf` listener (the name must sort after `listen.conf`, whose empty `ListenStream=` would otherwise wipe it) and `plantmonitor` in `/etc/cockpit/disallowed-users`. No port forwarding; still no wildcard listener.
   - **Not done by the agent:** the merge. `CLAUDE.md` requires Michael's approval, and his review requests changes; he is asked to agree to the LAN change and merge.
+- **Retest and LAN setup (2026-12-08):**
+  - **Reported by Jesse:** the retest of `d374039` passed; the LAN setup passed; preservation passed after it.
+  - **Not available:** raw logs were not pasted, so no measured values are recorded.
+  - **Agent:** added an inspect-first mode, a typed restart confirmation, no repeated steps and exact rollback to `pm-pr41-lan.sh`. Documented that memory is measured but not cgroup-enforced, and that the exporter unit is runtime-only.
+  - **Pending:** browser checks (Jesse over Tailscale, Michael over the LAN) and Michael's re-review; not merged.

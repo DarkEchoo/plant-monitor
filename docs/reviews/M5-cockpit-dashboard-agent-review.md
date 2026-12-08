@@ -290,3 +290,28 @@ None of these has been performed.
 - the browser check;
 - the preservation check;
 - Michael's review.
+
+## Round 7: Pi retest of `d374039` and local-network access (2026-12-08)
+
+All Pi results here are **as Jesse reported them**. The agent saw no raw logs, so the measured values (gap, catch-up, memory, dump) are not recorded yet, and none are estimated.
+
+- **Retest of `d374039`: passed.** That covers the `pm-pr41-retest.sh` phases: checkout move with page and unit unchanged, `MODE=system` sandbox check, SSH inspection, installed page and unit verified, 900 s timing check, and the final preservation check. Recorded on #41 (comment 7506420032).
+- **Memory:** measured, **not cgroup-enforced**. The kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect on this Pi. `LimitDATA=` is still only a proposal.
+- **Exporter:** runtime-only unit in `/run/systemd/system`, not enabled; it is gone after a reboot. It was left running after the retest and has not been restarted since.
+- **Local-network access (`482b618`; Jesse chose the whole LAN):** `pm-pr41-lan.sh` passed.
+  - **Read-only inspection first:** the LAN address was verified on the default-route interface.
+  - **Login block:** `plantmonitor` is added to `/etc/cockpit/disallowed-users`. SSH and the product are untouched.
+  - **Listener:** `zz-lan.conf` sorts after `listen.conf`, which stays unchanged.
+  - **Checked:** exactly three listeners (loopback, Tailscale, LAN), no wildcard.
+  - **Restart:** Cockpit restarts only after a typed confirmation. The exporter is not restarted.
+  - **Rollback:** the script prints exact rollback commands.
+- **Preservation after the LAN change: passed.**
+- **Pending:**
+  - the browser checks as `plantviewer`: Jesse over Tailscale, Michael over the LAN;
+  - the measured values from the retest log;
+  - Michael's re-review and approval.
+- **Remaining access limitations:**
+  - **Tailscale:** which tailnet owns the Pi, whose access policy applies, and which devices that policy allows to reach port 9090 are not verified. No rules were changed.
+  - **LAN:** any device on the LAN can reach the Cockpit login page. Only the password protects it, and `plantviewer` is the only account meant to log in. The LAN address should be reserved by DHCP.
+  - **SSH:** `plantviewer` can still log in over SSH, since password authentication is on. The `DenyUsers` restriction is proposed, not applied.
+  - **Certificate:** Cockpit's certificate is self-signed, so each browser must compare the SHA-256 fingerprint with the Pi's before accepting it.

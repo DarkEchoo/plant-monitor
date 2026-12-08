@@ -182,8 +182,9 @@ run from the PR's exact commit, isolated from the product:
   kernel does not update access times. Step 0 records them and step 10
   compares them first, before anything else reads the soak files.
 - **What stays on the Pi:** the Cockpit packages, the listen drop-in, the
-  `plantview` group, the viewer account, the page folder and the Tailscale
-  grant. They are needed after the merge too. "Roll back" below removes the
+  optional LAN drop-in (`zz-lan.conf`) with the product account in
+  `/etc/cockpit/disallowed-users`, the `plantview` group, the viewer account,
+  the page folder and the Tailscale grant. They are needed after the merge too. "Roll back" below removes the
   PR-specific parts.
 
 Each numbered step is a change to the Pi unless it says read-only.
@@ -301,10 +302,23 @@ Each numbered step is a change to the Pi unless it says read-only.
 Record each check's result in the review record. A check that cannot be
 done stays **pending** and blocks the merge.
 
+**State on the project Pi (2026-12-08, as Jesse reported it):**
+- the retest of `d374039` (sandbox, 900 s timing, preservation) passed;
+- the LAN listener is set up, and preservation passed after it;
+- the browser checks over Tailscale and the LAN are still pending.
+
+The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.
+
 **Roll back the PR deployment** (the product is untouched either way):
 ```sh
 sudo systemctl stop plant-monitor-view@<product-user>.service
 sudo rm /run/systemd/system/plant-monitor-view@.service && sudo systemctl daemon-reload
+```
+**Roll back LAN access only** (Tailscale and loopback stay):
+```sh
+sudo rm /etc/systemd/system/cockpit.socket.d/zz-lan.conf && sudo systemctl daemon-reload
+sudo systemctl restart cockpit.socket && sudo systemctl stop cockpit.service   # ends open Cockpit sessions
+sudo sed -i '/^<product-user>$/d' /etc/cockpit/disallowed-users              # optional: allow the product account in Cockpit again
 ```
 
 ## Install after merge
