@@ -379,3 +379,8 @@ bug that you caught.
   - **Fresh-context review:** two passes. One blocker (a missing log could block dumps forever) and five other problems, all fixed.
   - **Not done:** the Pi retest. No measured Pi values are recorded, because only summaries were pasted.
   - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 6.
+- **Local-network access (2026-12-08):**
+  - **Prompt (summarized):** let Michael reach Cockpit on his local network, keep Tailscale access, push and merge, usable on the Pi right away.
+  - **Decision (Jesse):** the Pi is on Michael's network; the whole LAN may reach the Cockpit login.
+  - **Change:** an optional `zz-lan.conf` listener (the name must sort after `listen.conf`, whose empty `ListenStream=` would otherwise wipe it) and `plantmonitor` in `/etc/cockpit/disallowed-users`. No port forwarding; still no wildcard listener.
+  - **Not done by the agent:** the merge. `CLAUDE.md` requires Michael's approval, and his review requests changes; he is asked to agree to the LAN change and merge.

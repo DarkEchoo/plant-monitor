@@ -4,7 +4,7 @@ A Cockpit page that shows the plant monitor's state without being able to
 change it. It is **not part of the product**: the product runs, and must run,
 with this absent, stopped or broken, and with networking disconnected.
 
-## Decision: Tailscale-only access (project exception)
+## Decision: access over Tailscale and the local network
 
 **Decision (team agreement; Michael confirmed it in writing in his
 re-review of PR #41, 2026-12-08 UTC):** Tailscale is allowed **only** for
@@ -15,6 +15,17 @@ with no network dependency. This is a team agreement, **not** instructor
 approval. The same limited exception is recorded in `CLAUDE.md` and
 `docs/design.md`.
 
+**Local-network access (Jesse's decision, 2026-12-08; Michael's written
+agreement is pending on PR #41):** the Pi is on Michael's local network, so
+Cockpit also listens on the Pi's own private LAN address
+(`cockpit-listen-lan.conf.example`, installed as `zz-lan.conf`). Any device on
+that LAN can reach the Cockpit login page; there is no router port
+forwarding and no internet exposure. `CLAUDE.md` already permits a LAN-only
+interface, so this is not part of the Tailscale exception. Because the whole
+LAN can reach the login page, the product account (`plantmonitor`) is listed
+in `/etc/cockpit/disallowed-users`: only the read-only viewer account can log
+in to Cockpit. SSH access is not changed by this.
+
 - This is an **explicit project exception** to the "A future LAN-only
   interface is permitted" wording in `CLAUDE.md`. A tailnet is private, but
   it is not LAN-only: Tailscale's coordination traffic crosses the internet.
@@ -22,7 +33,9 @@ approval. The same limited exception is recorded in `CLAUDE.md` and
   instructor has approved it.
 - **Limits of the exception:**
   - No public exposure: no Tailscale Funnel, no `tailscale serve`, no router
-    port forwarding, no LAN or wildcard listener.
+    port forwarding, no wildcard listener. Cockpit listens on exactly three
+    addresses: `127.0.0.1`, the Pi's Tailscale address and (optionally) the
+    Pi's private LAN address.
   - The product unit is unchanged. It keeps `IPAddressDeny=any` and
     `RestrictAddressFamilies=AF_UNIX`, and makes no network calls.
   - The exporter below has no network access at all.
@@ -44,7 +57,8 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - `interface/exporter/plant_monitor_view.py`: the exporter (Python, standard library only).
   - `interface/cockpit/plant-monitor/`: the page (no build step, no npm).
   - `plant-monitor-view@.service`: the exporter's unit.
-  - `cockpit-listen.conf.example`: the listen setting.
+  - `cockpit-listen.conf.example`: the listen setting (loopback and Tailscale).
+  - `cockpit-listen-lan.conf.example`: the optional local-network listener (`zz-lan.conf`; the name must sort after `listen.conf`).
 - **What the page shows:**
   - The supervisor, hub and captures: state, PID, restarts, hangs, degraded state, last exit, and the age of each program's last log line.
   - The latest light and soil readings: value and unit, validity, I2C status, wall time with `clock_trust`, CURRENT/STALE/UNKNOWN, and the storage stage.
@@ -207,6 +221,23 @@ Each numbered step is a change to the Pi unless it says read-only.
    ```
 3. **Install Cockpit:** `sudo apt install --no-install-recommends cockpit-ws cockpit-bridge cockpit-system`.
    Then `ss -ltn | grep 9090` must show only `127.0.0.1` and the Tailscale IP.
+3b. **Optional local-network access** (the Pi's LAN address must be private
+   and reserved in the router's DHCP settings). Block the product account
+   from Cockpit first, then add the LAN listener as `zz-lan.conf`, which
+   must sort after `listen.conf`:
+   ```sh
+   ( set -e
+     lan=<pi-private-lan-ipv4>
+     grep -qxF plantmonitor /etc/cockpit/disallowed-users 2>/dev/null ||
+         echo plantmonitor | sudo tee -a /etc/cockpit/disallowed-users
+     sed "s/LAN_IPV4/$lan/" deploy/cockpit/cockpit-listen-lan.conf.example |
+         sudo tee /etc/systemd/system/cockpit.socket.d/zz-lan.conf
+     sudo systemctl daemon-reload
+     systemctl show -P Listen cockpit.socket
+     sudo systemctl restart cockpit.socket )
+   ```
+   `ss -ltn 'sport = :9090'` must then show exactly `127.0.0.1`, the
+   Tailscale IP and the LAN IP.
 4. **Tailscale admin console:** add a grant so only Michael's and Jesse's identities reach the Pi on `tcp:9090`.
 5. **Viewer account and group:**
    ```sh
@@ -248,14 +279,16 @@ Each numbered step is a change to the Pi unless it says read-only.
 
    Also check that `/run/plant-monitor-view/snapshot.json` is
    `-rw-r----- <product-user> plantview`.
-9. **Browser check, from a tailnet device:** log in to `https://<tailscale-ip>:9090` as the viewer:
+9. **Browser check, from a tailnet device (and, with 3b, a LAN device):** log in to `https://<tailscale-ip>:9090` as the viewer:
    - the page loads, with no CSP or module errors in the browser console;
    - the product unit's state shows (D-Bus `GetAll` as a non-admin);
    - the "not running" banner shows, both readings are STALE, restarts show
      light=1, and `storage-dump` shows 21,127 records with `bad=0`;
    - stopping the exporter (`sudo systemctl stop plant-monitor-view@<product-user>.service`)
      turns the readings UNKNOWN within about 15 s;
-   - the LAN IP refuses port 9090 (from a LAN device: `nc -vz <lan-ip> 9090`).
+   - from a device on the Pi's local network, `https://<pi-lan-ip>:9090` shows the Cockpit login and the page works as the viewer;
+   - logging in to Cockpit as the product account is refused (it is in `/etc/cockpit/disallowed-users`);
+   - `ss -ltn` shows port 9090 on exactly `127.0.0.1`, the Tailscale IP and the Pi's LAN IP.
 10. **Preservation check afterwards** (read-only). **First** compare the
     access times with step 0, before anything else reads the soak files
     (the checksum reads below could change them under `relatime`):

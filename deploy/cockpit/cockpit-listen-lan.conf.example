@@ -1,0 +1,16 @@
+# /etc/systemd/system/cockpit.socket.d/zz-lan.conf on the Pi (optional).
+# Adds ONE listener on the Pi's own local-network address, so devices on the
+# same LAN reach Cockpit without Tailscale. Replace LAN_IPV4 with the Pi's
+# private LAN IPv4 address (reserve it in the router's DHCP settings: if it
+# changes, this listener stops working; nothing else is exposed).
+#
+# The name must sort AFTER listen.conf: drop-ins apply in name order, and
+# listen.conf begins with an empty ListenStream= that removes every listener
+# set before it. "lan.conf", "90-lan.conf" or "listen-lan.conf" would all be
+# silently wiped; "zz-lan.conf" is not.
+#
+# No router port forwarding: the address is private and stays on the LAN.
+# Install together with "plantmonitor" in /etc/cockpit/disallowed-users, so
+# only the read-only viewer account can log in to Cockpit from the network.
+[Socket]
+ListenStream=LAN_IPV4:9090
