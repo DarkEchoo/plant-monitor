@@ -19,8 +19,11 @@ and the soak used them without a rebuild
 That the loaded test ran the same binaries is inferred: its precheck
 confirmed a clean `v0.1.0` checkout and that the programs it started from
 `~/plant-monitor/build` were executable, but did not check their dates.
-No binary hashes were recorded. `src/`, `include/`, `Makefile` and
-`deploy/` are unchanged since `v0.1.0`. **No pass/fail limits were set
+No binary hashes were recorded. Since `v0.1.0`, the only behaviour change
+in `src/`, `include/` and `Makefile` is the provisional soil-moisture
+estimate (#44, `87a6968`), which these runs did not include. The other
+changes there, and in `deploy/`, are comments and documentation (#43).
+**No pass/fail limits were set
 before either run** (the `TODO(team)` in `docs/design.md`, "Evaluation
 plan", is still open), so this file reports measurements, not verdicts.
 
