@@ -456,3 +456,9 @@ bug that you caught.
   - **Confirmed:** the retest values; the `a63255c` deployment; the Cockpit 337 packages behind each console error, all unmodified. The font 404 is a path mismatch between `cockpit-system`'s CSS and `cockpit-ws`'s font location. The console is still not clean.
   - **Corrected:** round 14's "exit 0" was not in the logs, which report "0 failed check(s)".
   - **Found:** the 18:41 run's journal shows `pam_unix` authentication failures for `plantmonitor` and no `pam_listfile` line. The `pam_listfile` confirmation rests on the unseen `5b56de5` recheck log. The logs also show that the product account, which has sudo, allows SSH password login; this predates #41 and is out of its scope.
+- **Recheck and preservation logs (2026-12-08):**
+  - **Prompt (summarized):** read the `5b56de5` recheck and final preservation logs; reconcile; keep exit 0 attributed to Jesse's terminal report; no tests or deployments.
+  - **Result:**
+    - the recheck's journal shows `pam_listfile(cockpit:account)` refusing `plantmonitor`, which resolves round 15's discrepancy (the earlier attempt failed at the password);
+    - the page-only redeploy and the final preservation are confirmed from their logs;
+    - the manual stop/recovery stays Jesse's observation; the preservation log's seq is only consistent with a restart.

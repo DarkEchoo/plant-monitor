@@ -676,3 +676,33 @@ Jesse copied the original logs into his private notes folder, and the agent read
 - Michael's LAN browser observations;
 - his written confirmation of the relayed agreements;
 - his re-review and approval.
+
+## Round 16: the recheck and final preservation logs, read directly (2026-12-08)
+
+Jesse copied two more original logs into his private notes folder, and the agent read them in full. They stay outside Git. No test was rerun and nothing was deployed. Both logs end "RESULT: 0 failed check(s)". Neither prints the wrapper's exit status: exit 0 is Jesse's terminal report.
+
+| Log (SHA-256) | Script run (Pi local time, -06:00) |
+|---|---|
+| `pm-pr41-page-recheck-5b56de5-20261208-185839.txt` (`0c9bad16…37b879`) | `pm-pr41-page-recheck-5b56de5.sh`, 2026-12-08 18:58 |
+| `pm-pr41-preserve-20261208-191803.txt` (`cc5130b1…f9a7d0`) | `pm-pr41-preserve.sh`, 2026-12-08 19:18 |
+
+**Recheck at `5b56de5`: confirmed.**
+- **Page:** reinstalled from `5b56de5`, replacing exactly `4d1f5e3`'s page, and verified. Neither account can write it.
+- **Exporter:** not restarted: same invocation, `NRestarts` 0. Its code and unit are identical in `4d1f5e3` and `5b56de5`, and the snapshot seq advanced (144 → 145).
+- **Certificate:** the fingerprint shown is the same as in round 15. That it matched in the browser is Jesse's report.
+- **Login:** the journal at 19:02:43 shows `pam_listfile(cockpit:account): Refused user plantmonitor for service cockpit`, then `cockpit-session: user account access failed: 7 plantmonitor: Authentication failure`.
+  - **This resolves round 15's discrepancy.** Here the account check (`pam_listfile` in the `account` stage, after the password was accepted) refused the account because of `/etc/cockpit/disallowed-users`.
+  - In the 18:41 run, only `pam_unix` authentication failures were logged, so that attempt stopped at the password and never reached the account check.
+- **Exporter stop:** step 3 is logged as "skipped: the exporter-stop check was not done", as round 13 recorded.
+- **Preservation:** passed (10/10).
+
+**Final preservation (19:18): confirmed.**
+- The product was disabled and inactive; the exporter was active and not enabled; the snapshot seq advanced (39 → 40).
+- Access times, file state, the `v0.1.0` checkout and the `storage-dump` sha256 were unchanged, and the soak manifest verified 10/10.
+- Seq 39, lower than the recheck's 145, is consistent with the exporter having been restarted in between, by Jesse's manual stop and recovery. The log does not record that stop: the manual check's observations (banner shown and cleared, catch-up rows labelled as history, readings STALE, product inactive) remain Jesse's report, with no times measured.
+
+**Still pending:**
+- which tailnet's policy covers the Pi;
+- Michael's LAN browser observations;
+- his written confirmation of the relayed agreements;
+- his re-review and approval.
