@@ -112,6 +112,8 @@
   }
   .note.warn { border-left-color: #c58a12; background: var(--amber-bg); }
   .note.green { border-left-color: var(--green); background: var(--green-bg); }
+  .note.sky { border-left-color: #7fb8e0; background: #eaf5fd; }
+  .note.sky p { margin: 6px 0; }
 
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 14px; }
   .card {
@@ -534,7 +536,7 @@
         <ul>
           <li>Soil median of the last 5 valid readings (no older than 10 minutes, at least 3 of them), a soil state and a trend from a change of at least 75 counts over 1 hour to 80 minutes.</li>
           <li>Light exposure in millilux-hours over the last 24 complete hours, on the monotonic clock, with coverage. Below 80% coverage the light verdict is "insufficient data".</li>
-          <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The team chose 300 and 1000 without a dry-soil measurement, so it is <strong>not a calibration</strong>.</li>
+          <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The 300 and 1000 ends are based on our sensor's readings in air and freshly watered soil and on published readings from the same sensor. Completely dry soil has not been measured, so the percentage is <strong>approximate</strong>.</li>
         </ul>
       </div>
       <div class="card">
@@ -582,12 +584,20 @@
         </tbody>
       </table>
     </div>
-    <p>
-      The advice is not calibrated yet. No plant light target has been chosen and dry soil was never
-      measured, so the device gives no "needs water" instruction. The moisture percentage is approximate: it uses provisional ends
-      (300 and 1000 raw counts) chosen without measuring dry and wet soil, and it is shown for reading only. The analysis starts
-      empty whenever the hub starts, so a restart or reboot begins at <code>COLLECTING</code> again.
-    </p>
+    <div class="note sky">
+      <p><strong>How the moisture percentage works.</strong> The soil sensor reports raw capacitance counts, not a percentage.
+      To turn them into an approximate moisture percentage, we used reference readings: our own sensor read about 322 counts
+      in air and about 850 in freshly watered soil, and we compared these with readings published by other people using the
+      same Adafruit STEMMA soil sensor. From those references we set a scale from 300 counts (0%) to 1000 counts (100%),
+      and the soil condition categories: very dry (under 400), needs water (400–599), getting dry (600–749), healthy and damp
+      (750–849), moist (850–949) and very wet (950 and up).</p>
+      <p>We have not measured completely dry soil ourselves yet, so the percentage is a useful approximation, not an exact
+      measurement. The percentage and its category are shown for reading only, and they do not change the advice code: the
+      "needs water" category describes the soil and is not a watering instruction.</p>
+      <p>Automatic watering advice still needs its own dry-soil threshold, and the light advice needs a light target for the
+      plant. Neither has been set yet, so the device gives no "needs water" instruction. The analysis starts empty whenever
+      the hub starts, so a restart or reboot begins at <code>COLLECTING</code> again.</p>
+    </div>
 
     <h3>Every output is labeled</h3>
     <p>
