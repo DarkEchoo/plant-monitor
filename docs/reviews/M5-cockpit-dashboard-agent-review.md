@@ -582,3 +582,38 @@ The agent saw none of these logs. Everything below is Jesse's report.
 - **Memory:** measured only, not enforced by a cgroup limit (`cgroup_disable=memory`). The exporter's unit is runtime-only.
 - **Unrecorded values:** the measured values of the `d374039` retest. Several deployment logs (readings, page) were not seen, and those deployments are in place only by inference.
 - **Michael:** his LAN browser observations, his written confirmation of the relayed agreements, and his re-review are pending. They must come from him.
+
+## Round 14: evidence reconciliation from three Pi logs (2026-12-08, as Jesse reported them)
+
+Jesse reported the contents of three full Pi logs, which he had supplied
+elsewhere. **The agent has not seen these logs**: they are not on the
+development machine or in this session. Only Jesse's summaries below are
+recorded, and no test was rerun.
+
+- **`pm-pr41-readings-20261208-062338.txt`:** `a63255c` was deployed, the exporter was restarted, and the brief snapshot check and preservation passed; exit 0. This replaces "in place by inference" for the `a63255c` exporter.
+- **`pm-pr41-retest-20261207-223415.txt`:** the `d374039` timing retest passed:
+  - catch-up: 542.4 s;
+  - longest snapshot gap: 8.1 s (`tools/pi_timing_check.py` fails above 15 s);
+  - 878 snapshots without a `storage-dump` error;
+  - 21,127 records; dump exit 0;
+  - measured memory upper bound: 32.8 MiB against the 64 MiB budget, which is **NOT enforced** (`cgroup_disable=memory`).
+  
+  These replace "measured values not recorded" from rounds 7 and 13.
+- **`pm-pr41-final-check-20261208-184106.txt`, step 0:**
+  - it identified the Cockpit 337 packages that own the files behind the console errors;
+  - it verified those packages unmodified;
+  - it showed the font's installed path next to the path the shell's CSS requests.
+  
+  The summary names neither the packages nor the paths. This settles where the errors come from: Cockpit's own installed files, not our page. **The console is still not clean.** Attribution explains the errors but does not remove them, and the console check is not a pass. Impact as before: the `unload` handlers don't run on close, and the shell falls back to another font.
+
+**Still not seen:** the `pm-pr41-page.sh` (`06c487b`) log. That page has been replaced by the `4d1f5e3` and `5b56de5` page-only redeploys.
+
+**Still pending:**
+- which tailnet's policy covers the Pi, and which devices may reach port 9090;
+- Michael's LAN browser observations, his written confirmation of the relayed agreements, and his re-review and approval.
+
+**Limitations unchanged:**
+- the LAN login page is protected only by a password;
+- the viewer account can log in over SSH with a password;
+- memory is not cgroup-enforced;
+- the exporter unit is runtime-only.

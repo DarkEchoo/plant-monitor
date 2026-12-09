@@ -444,3 +444,10 @@ bug that you caught.
     - in a manual exporter stop, the banner appeared and cleared and the catch-up rows were labeled as history (no times measured; the script log says the structured step was skipped);
     - final preservation: 0 failures, exit 0.
   - **Recorded as reported.** Jesse's side is complete; the console warnings and access-policy limits remain; Michael's results are pending.
+- **Evidence reconciliation (2026-12-08):**
+  - **Prompt (summarized):** reconcile the PR checklist with the evidence; then record three full Pi logs Jesse had supplied elsewhere (readings deploy, retest values, console package attribution). Fix the outdated README status. Keep the console not clean, and leave the tailnet policy and all of Michael's items pending.
+  - **My mistake:** my first reconciliation listed those three logs as missing; my evidence inventory was incomplete. The logs are not on this machine, so I recorded Jesse's summaries, attributed to him, as round 14.
+  - **Result:**
+    - the `a63255c` exporter deployment is no longer "by inference";
+    - the retest values are recorded (gap 8.1 s, catch-up 542.4 s, memory bound 32.8 MiB, not enforced);
+    - the console errors are attributed to Cockpit 337's files, and the console is still not clean.
