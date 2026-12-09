@@ -307,6 +307,7 @@ static int register_self(void)
     return ok ? 0 : -1;
 }
 
+/* main: run the MODE in argv[2] (see the top of this file). */
 int main(int argc, char **argv)
 {
     if (argc < 3) {

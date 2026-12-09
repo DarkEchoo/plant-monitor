@@ -1,3 +1,9 @@
+/*
+ * src/soak/kv.c: key=value lookups in one text-log line: whole-word key
+ * match, value up to the next space, integer parsing with overflow checks.
+ * Pure.
+ */
+
 #include "soak/kv.h"
 
 #include <string.h>

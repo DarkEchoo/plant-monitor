@@ -1,3 +1,9 @@
+/*
+ * src/soak/recorder_args.c: plant-soak-recorder argument parsing and usage.
+ * Touches no file: it rejects RAM-backed output folders (/tmp, /dev/shm) by
+ * their path. Arguments: soak/recorder_args.h.
+ */
+
 #include "soak/recorder_args.h"
 
 #include <string.h>

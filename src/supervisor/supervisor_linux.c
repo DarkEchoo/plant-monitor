@@ -1,3 +1,14 @@
+/*
+ * src/supervisor/supervisor_linux.c: plant-supervisor process: takes
+ * RUN_DIR/supervisor.lock (flock), forks and execs each child with its own
+ * heartbeat pipe, and runs one single-threaded pselect loop: stop signals and
+ * SIGCHLD are blocked except inside pselect, waitpid reaps children,
+ * heartbeat bytes go through ipc/heartbeat.h, and the policy in supervisor.c
+ * decides restarts. Children get PR_SET_PDEATHSIG so they stop if the
+ * supervisor dies. The supervisor owns every child's pipe and closes it when
+ * the child ends. Contract: supervisor/supervisor_linux.h.
+ */
+
 /* flock() is BSD, not POSIX: glibc declares it under _DEFAULT_SOURCE. */
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L

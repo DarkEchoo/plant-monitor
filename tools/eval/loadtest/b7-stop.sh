@@ -2,6 +2,11 @@
 # b7-stop.sh T: after 60 s without load, stop the recorder, then the
 # supervisor (only this test's PIDs), then the monitors; check that every
 # one has exited before anything is checksummed.
+# Step 7 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: stops this test's recorder and supervisor (SIGTERM by
+# PID, found by the test folder in their command lines) and its monitors
+# (stop file, then vmstat by recorded PID); appends to NOTE.txt.
 set -euo pipefail
 T=$1
 

@@ -1,6 +1,12 @@
 #!/bin/bash
 # b3-start.sh T: start plant-supervisor (unit's child arguments, test
 # folders) and the recorder, wait 75 s, then check everything started.
+# Step 3 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: starts plant-supervisor (which starts the hub and both
+# captures on the real sensors, bus 1) and plant-soak-recorder, detached,
+# all writing only inside T; appends their start lines to NOTE.txt. On a
+# failed check it exits without stopping them: run b-abort.sh T.
 set -euo pipefail
 T=$1
 B=$HOME/plant-monitor/build

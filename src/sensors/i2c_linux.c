@@ -1,3 +1,11 @@
+/*
+ * src/sensors/i2c_linux.c: Linux I2C backend: opens /dev/i2c-N with O_RDWR |
+ * O_CLOEXEC, binds the address with ioctl(I2C_SLAVE), and implements write,
+ * read and timed waits (clock_nanosleep on CLOCK_MONOTONIC). System calls go
+ * through the seam in i2c_linux_sys.h for tests. Ownership: see
+ * sensors/i2c_linux.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "sensors/i2c_linux.h"

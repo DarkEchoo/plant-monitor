@@ -9,8 +9,8 @@
 /*
  * Text log lines for a capture process: one line per sample, heartbeat
  * and exit, for people reading the log and for evidence. This is NOT the
- * capture-to-hub message format and NOT the heartbeat protocol; neither
- * is agreed yet.
+ * capture-to-hub message format (wire v1, ipc/wire.h) and NOT the
+ * heartbeat protocol (ipc/heartbeat.h).
  *
  * Every line starts with SIMULATED or LIVE (from the sample's, the
  * heartbeat's or the caller's is_simulated) and is key=value text:

@@ -1,3 +1,28 @@
+# Makefile: builds every plant-monitor program and test into $(BUILD_DIR)
+# (build/ by default). No external libraries; CC must accept GCC-style
+# flags (gcc or clang).
+#
+#   make           all programs: plant-supervisor, plant-capture, plant-hub,
+#                  storage-dump, sensor-diag, plant-soak-recorder,
+#                  plant-soak-report and the plant-monitor --simulate demo
+#   make test      build and run every test program in turn; stops at the
+#                  first failure. The *_linux tests use real processes,
+#                  sockets, /proc, clocks or signals and expect Linux; no
+#                  test opens an existing /dev/i2c-N or needs the sensors.
+#   make asan      the same build and tests with AddressSanitizer and
+#                  UndefinedBehaviorSanitizer, in $(BUILD_DIR)/asan
+#   make memcheck  every test under Valgrind (leak check, error exit
+#                  code); fails if valgrind is not installed
+#   make clean     remove $(BUILD_DIR)
+#
+# Conventions: each unit has NAME_TARGET (its program), NAME_SRCS (the .c
+# files linked into it) and NAME_HDRS (the headers it depends on, so a
+# header change rebuilds it). Programs are compiled from all their sources
+# in one command, with no object files (except test-capture-sim, below).
+# A new test must be added to the prerequisites and run lines of both the
+# test and memcheck targets.
+# docs/codebase.md maps the programs and tests to the modules.
+
 CC ?= cc
 CFLAGS := -std=c17 -Wall -Wextra -Werror -pedantic -Iinclude
 BUILD_DIR := build
@@ -46,7 +71,8 @@ LOG_SRCS := src/storage/log_writer.c src/storage/recovery.c $(RECORD_SRCS)
 LOG_HDRS := include/storage/log_writer.h include/storage/recovery.h \
 	src/storage/log_writer_sys.h $(RECORD_HDRS)
 RECOVERY_TEST_TARGET := $(BUILD_DIR)/test_storage_recovery
-# capture -> storage: TEMPORARY per-sensor integration until the hub exists.
+# capture -> storage: the TEMPORARY per-sensor --store-dir mode, from before
+# the hub existed (the systemd unit runs plant-capture with --hub-socket).
 CAPTURE_STORE_TEST_TARGET := $(BUILD_DIR)/test_capture_store
 CAPTURE_STORE_SRCS := src/capture_store.c src/storage/capture_record.c \
 	src/sensors/capture_log.c $(LOG_SRCS) $(CAPTURE_SRCS)

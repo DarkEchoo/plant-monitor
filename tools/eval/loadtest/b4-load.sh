@@ -1,6 +1,13 @@
 #!/bin/bash
 # b4-load.sh T: start the thermal and vmstat monitors and 4 x
 # 'timeout 1800 yes', record their PIDs, then mark LOAD_FROM_MONO_NS.
+# Step 4 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: starts the thermal and vmstat monitors and four
+# 'timeout 1800 yes' processes (all four cores busy for 30 minutes);
+# writes monitors.pids, load.pids, load_start_epoch, thermal.txt,
+# vmstat.txt and appends to NOTE.txt. The window starts at the newest
+# light heartbeat's scheduled_mono_ns.
 set -euo pipefail
 T=$1
 

@@ -1,3 +1,9 @@
+/*
+ * src/ipc/heartbeat.c: Heartbeat contract v1: encode, decode and name
+ * messages, and reassemble whole messages from pipe reads (heartbeat_reader).
+ * Pure: no I/O; the callers own the pipe. Layout and rules: ipc/heartbeat.h.
+ */
+
 #include "ipc/heartbeat.h"
 
 #include <string.h>

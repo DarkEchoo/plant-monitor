@@ -15,7 +15,7 @@
  * retries or re-initializes.
  *
  * The output is a DIAGNOSTIC format for people reading a terminal. It is not
- * the storage record format, which PR #5's design still defines.
+ * the storage record format (storage/record.h).
  *
  * Output rules:
  * - Every line starts with SIMULATED or LIVE. A line is SIMULATED if the

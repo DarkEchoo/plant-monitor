@@ -1,3 +1,13 @@
+/*
+ * src/storage/log_writer.c: Append-only log writer: opens or creates a log
+ * file in a directory (syncing the directory), checks an existing file's
+ * tail, batches records and writes them with fdatasync; a write or sync
+ * failure is sticky. System calls go through the table in log_writer_sys.h so
+ * tests can inject faults. The writer owns its file descriptor until
+ * storage_log_close; the directory descriptor is closed during open.
+ * Contract: storage/log_writer.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "storage/log_writer.h"

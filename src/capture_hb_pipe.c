@@ -1,3 +1,11 @@
+/*
+ * src/capture_hb_pipe.c: Capture heartbeat sender: wraps the real sink and
+ * writes one 16-byte ipc/heartbeat.h message per capture heartbeat to the
+ * pipe the supervisor passed with --heartbeat-fd. The write goes through a
+ * replaceable function so tests can script failures. Contract:
+ * capture_hb_pipe.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "capture_hb_pipe.h"

@@ -6,10 +6,10 @@
 #include <stdio.h>
 
 /*
- * Command-line options for the future capture program: one program, run
- * as two processes (one per sensor). These options do not depend on the
- * capture-to-hub interface, so there are no output options here, apart
- * from --store-dir and --hub-socket below.
+ * Command-line options for plant-capture (src/capture_main.c): one
+ * program, run as two processes (one per sensor). The output options are
+ * --hub-socket (wire v1 to the hub, as the systemd unit runs it) and
+ * --store-dir (the older per-sensor storage mode); see below.
  *
  *   --sensor light|soil  required
  *   --bus N              required; no default, because init writes to the
@@ -20,8 +20,8 @@
  *   --every N            ticks between attempts; PROPOSED light 1, soil 6;
  *                        1 to 1000
  *   --store-dir DIR      capture_parse_args_store only (required there):
- *                        the TEMPORARY per-sensor storage directory, until
- *                        the hub exists; capture_parse_args rejects it
+ *                        the TEMPORARY per-sensor storage directory, from
+ *                        before the hub; capture_parse_args rejects it
  *   --hub-socket PATH    capture_parse_args_output only: the hub's
  *                        Unix-domain socket (capture_socket.h);
  *                        capture_parse_args and _store reject it

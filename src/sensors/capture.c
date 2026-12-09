@@ -1,3 +1,12 @@
+/*
+ * src/sensors/capture.c: Capture core: the fixed-period sampling loop for one
+ * sensor (wake on an absolute monotonic deadline, read the sensor on its
+ * period, retry and re-initialize with backoff, emit samples and heartbeats
+ * to the sink). Single-threaded; all I/O goes through the seams in
+ * sensors/capture.h, so the loop is tested with the mock device and a fake
+ * clock.
+ */
+
 #include "sensors/capture.h"
 
 #include "sensors/bh1750.h"

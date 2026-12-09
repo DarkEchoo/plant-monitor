@@ -1,3 +1,10 @@
+/*
+ * src/soak/event_tail.c: Event counting for one text log: line totals per
+ * event and label, and the program's own counters across restarts. Fed byte
+ * chunks by the recorder; keeps a partial last line between feeds. Rules:
+ * soak/event_tail.h.
+ */
+
 #include "soak/event_tail.h"
 #include "soak/kv.h"
 

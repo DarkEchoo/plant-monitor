@@ -287,3 +287,33 @@ bug that you caught.
     - `test_hub_listed_first` was added.
     - Desktop measurement, 10 runs each: hub first gave 0 dropped first readings; captures first gave 2 per run. All runs stopped the hub last.
     - Checks: see the review record.
+
+## Episode: codebase documentation pass (documentation only), 2026-12-08
+
+- **Prompt (summarized):** document the whole maintained codebase for Jesse, Michael and a new contributor. Add file banners, public-interface docs and comments on non-obvious decisions; document scripts, test fixtures and the architecture. Use a separate branch and PR from `main`, kept apart from #41. Change no behaviour, interfaces, thresholds, permissions or dependencies. Record bugs and unclear intent instead of fixing them. Get a focused review. Nothing deployed to the Pi; nothing merged.
+- **Inventory:** 127 maintained files (C sources and headers, tests, Makefile, `tools/eval` scripts, the systemd unit and its README). Excluded: build output, raw logs, evidence archives, review records and the prompt logs.
+- **Done:**
+  - File banners on 28 `src/*.c` files and `tests/test_i2c_transport.c`. Headers and program entry points already open with a description, so they got none.
+  - Contract comments for the `i2c_transport.h` functions; comments on test helpers and a boundary-value test.
+  - A Makefile header; `Side effects` and step notes in the load-test script headers.
+  - Out-of-date comments corrected: the `--store-dir` mode, sink formats, "proposed in PR #5" for the on-disk status and stage codes, and the unit's status.
+  - New `docs/codebase.md`: programs, files on the Pi, interfaces, ownership as `CLAUDE.md` states it, shared patterns, hardware, the test fixtures, how to make a change, and open questions. Linked from `README.md`.
+- **Agent-introduced inaccuracies caught by the review (13, all fixed):**
+  - Among them: `hub.c` listed as making no system calls.
+  - Ownership claims that `CLAUDE.md` does not make.
+  - "No object files" (`test-capture-sim` has one).
+  - "No test opens `/dev/i2c-N`" (one opens a bus that cannot exist, on purpose).
+  - A `--store-dir` claim contradicting `docs/design.md`.
+  - Incomplete fixture lists, and a reboot cell still marked pending although `EVALUATION.md` records the reboot.
+  - Before the review I had also removed my own overstated banner claims (a CRC speed remark, a dashboard that is not on `main`).
+- **Checks (desktop):**
+  - All 108 C files are token-identical with comments removed.
+  - `make -n -B` prints the same 218 commands for every target.
+  - Every changed Makefile, script and unit line is a comment; `bash -n` passes on all 15 scripts; `systemd-analyze verify` exits 0.
+  - `make`, `make test` (the same 30 pass lines as before) and `make asan` exit 0, with no sanitizer report.
+  - `make memcheck` did not run: Valgrind is not installed on this machine.
+- **Recorded, not changed:** see "Open questions" in `docs/codebase.md`:
+  - the `--store-dir` mode's future;
+  - "proposed" wording in `docs/design.md` for implemented parts;
+  - the dashboard not yet on `main`;
+  - the `cpu-window.sh` items from #42.

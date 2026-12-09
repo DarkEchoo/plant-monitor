@@ -1,3 +1,11 @@
+/*
+ * src/storage/recovery.c: Storage log recovery: scan a log file record by
+ * record, keep damaged records followed by valid ones, cut a short damaged
+ * end with ftruncate, fdatasync, and refuse anything a torn write cannot
+ * explain. System calls go through log_writer_sys.h. Rules:
+ * storage/recovery.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "storage/recovery.h"

@@ -1,3 +1,9 @@
+/*
+ * src/soak/report_io.c: Reads the soak report's text logs line by line and
+ * storage files record by record into a soak_report, recording each file's
+ * outcome.
+ */
+
 #define _POSIX_C_SOURCE 200809L   /* getline */
 
 #include "soak/report_io.h"
