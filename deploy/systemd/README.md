@@ -167,6 +167,13 @@ copied file and run `sudo systemctl daemon-reload`.
 `systemd-analyze verify` must report nothing for this unit. If the Pi's
 systemd rejects a setting, record the exact message before changing it.
 
+## Running a later release (v0.2.0 drop-in)
+
+`plant-monitor-v0.2.0.conf` is a drop-in that overrides only `ExecStart=`, so the service runs `/home/<user>/plant-monitor-v0.2.0/build/*` in place of the evaluated `v0.1.0` build in `/home/<user>/plant-monitor`.
+- It was generated from this unit's `ExecStart=`, and only the 4 build paths differ.
+- `systemd-analyze verify` passes with it on the desktop (systemd 259). Without its empty `ExecStart=`, verify refuses the unit.
+- It is **not installed**. The steps, the evidence handling and the rollback are in `deploy/cockpit/README.md`, "Showing soil bands on the Pi".
+
 ## Pi tests needed before the soak
 
 Record the commands, output and times in `docs/hardware-acceptance.md`, and
