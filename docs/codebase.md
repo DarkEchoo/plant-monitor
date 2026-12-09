@@ -157,24 +157,35 @@ Valgrind. `CLAUDE.md` requires them for a change to count as done.
 5. **Shared formats:** a change to wire v1, heartbeat v1, the record layout or a text-log key also needs the other side's agreement, a version or compatibility note, and a check of `tools/eval/` and the soak tools.
 6. **Records:** commit on a feature branch as `M<n>: <what>`, open a PR for the partner's review, and add an entry to your `promptlogs/<Name>PromptLog/PROMPTLOG.md` for AI-assisted work.
 
+## Decisions recorded
+
+Decided by Michael on 2026-12-08, after this guide first listed them as open
+questions:
+
+1. **`--store-dir` mode: kept** as a legacy testing option. It runs one
+   capture process without the hub (`capture_store.h`); `test_capture_store`
+   covers it. The systemd unit and `tools/eval/` use `--hub-socket`.
+   `docs/design.md` ("What we reuse") no longer plans to remove it. The
+   program's usage text and `test_capture_args` still call the mode
+   "TEMPORARY"; changing that string is a code change, left for later.
+2. **"Proposed" wording in the design: removed** for the parts that are built
+   and tested: the processes, sampling rates, heartbeats, the hub, wire v1,
+   the storage record, batching and recovery, the 2 s drain, the 10 s and
+   15 s stop timings, the latency definition, and the soak plan. Still marked as
+   not built: file rotation, the 32 MiB cap and 30-day deletion, and the LAN
+   interface. Some code comments and names still say "proposed" or
+   "provisional" (`CAPTURE_PROPOSED_*` in `include/sensors/capture.h`, the
+   supervisor timings in `include/supervisor/supervisor.h`); they were not
+   changed here.
+
 ## Open questions found while documenting
 
 These came up while writing this guide and the code comments. They were
 recorded, not changed, because each one needs a team decision or a code
 change. None of them alters behaviour.
 
-1. **`--store-dir` mode.** `docs/design.md` ("What we reuse") plans to remove
-   it in a separate change once its tests move to the hub path. That has
-   not happened, and the same paragraph still calls the hub path new. Decide
-   whether to remove the mode or keep it, and update the design to match.
-2. **"Proposed" in the design.** Several sections of `docs/design.md` still say
-   "proposed, to be confirmed by both partners", although the code implements
-   them and the soak exercised them. Examples are the sampling rates, the
-   heartbeats, the hub plan, the storage plan, and the 2 s drain and 10 s
-   stop timings. Confirm them together, then drop the wording.
-   `include/sensors/capture.h` points to the sampling-rate one.
-3. **Cockpit dashboard.** The read-only dashboard and its exporter are on the
+1. **Cockpit dashboard.** The read-only dashboard and its exporter are on the
    `cockpit-dashboard` branch (PR #41), not on `main`. Once it merges, add
    it to the program list and the interface table above.
-4. **`tools/eval/cpu-window.sh`.** The open items raised in the PR #42
+2. **`tools/eval/cpu-window.sh`.** The open items raised in the PR #42
    discussion are still open. This change does not touch the script.

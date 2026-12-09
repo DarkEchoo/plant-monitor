@@ -18,8 +18,8 @@
  *
  * PROVISIONAL. Every rate, backoff and reinitialization value here is a
  * proposal for review with Michael, not an agreed requirement.
- * docs/design.md still lists the rates as "to be confirmed by both
- * partners".
+ * docs/design.md records these as the rates the code and the 48-hour
+ * soak use.
  *
  * Schedule. Ticks fall on absolute CLOCK_MONOTONIC deadlines,
  * anchor + k * tick_period_ns, measured from the process's own start; the

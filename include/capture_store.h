@@ -12,10 +12,9 @@
  * text log (sensors/capture_log.h) AND appends it as a storage record
  * (storage/capture_record.h, storage/log_writer.h).
  *
- * TEMPORARY INTEGRATION, from before the hub existed. The hub now exists
- * and the systemd unit runs plant-capture with --hub-socket. docs/design.md
- * ("What we reuse") plans to remove this mode in a separate change once
- * its test coverage has moved to the hub path; that is not done yet.
+ * LEGACY INTEGRATION, from before the hub existed. The systemd unit runs
+ * plant-capture with --hub-socket; this mode is kept as a legacy testing
+ * option (docs/design.md, "What we reuse", decided 2026-12-08).
  * docs/design.md has one hub that numbers every record and writes one
  * log. Here each capture process owns its own writer instead:
  * - one storage directory per sensor; the light and soil logs are
