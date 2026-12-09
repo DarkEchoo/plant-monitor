@@ -17,8 +17,7 @@
  * ("What we reuse") plans to remove this mode in a separate change once
  * its test coverage has moved to the hub path; that is not done yet.
  * docs/design.md has one hub that numbers every record and writes one
- * log. Here each capture process
- * owns its own writer instead:
+ * log. Here each capture process owns its own writer instead:
  * - one storage directory per sensor; the light and soil logs are
  *   separate files, and the file name includes the sensor, so two
  *   processes given the same directory by mistake never share a file;
