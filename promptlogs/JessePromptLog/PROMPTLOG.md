@@ -412,3 +412,11 @@ bug that you caught.
 - **Page redeploy and Tailscale browser check (2026-12-08):**
   - **Reported by Jesse:** the `4d1f5e3` page deployment passed (0 failures, exit 0); the exporter was not restarted; snapshots kept updating; all 10 soak checksums matched; the updated page works as expected for the viewer over Tailscale.
   - **Recorded as reported;** browser items he didn't name stay pending, and Michael's LAN results must come from him.
+- **Browser observations, Tailscale (2026-12-08):**
+  - **Reported by Jesse:**
+    - the page loads; product inactive and disabled, with the "not running" banner;
+    - light 644.167 lux, band "moderate"; soil 925 raw_counts, "Calibration needed";
+    - both readings STALE at 1 d 22 h, with no earlier-boot label (same boot);
+    - failed rows "none in this run"; snapshot #8754 fresh; the historical label shown.
+  - **Unchecked, by his statement:** the certificate, console errors, a refused `plantmonitor` login, the exporter-stop banner.
+  - **Recorded as reported.** The first paste was an unfilled template, so nothing was recorded from it.

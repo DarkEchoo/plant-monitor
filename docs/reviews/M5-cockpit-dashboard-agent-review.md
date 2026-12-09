@@ -456,3 +456,31 @@ The agent did not see the log; these are Jesse's reported results.
   - a refused product-account login.
 - **Michael's LAN browser check:** pending; it must come from him.
 - **Also still pending:** the logs of `pm-pr41-readings.sh` and `pm-pr41-page.sh` (their deployments are in place by inference), the measured values from the retest log, which tailnet's policy covers the Pi, Michael's written confirmation of his relayed agreements, and his re-review.
+
+## Round 11: Jesse's browser observations over Tailscale (2026-12-08, as he reported them)
+
+Jesse, as the viewer account over Tailscale, page at `4d1f5e3`. No script log was pasted, and no exporter stop was done in this session.
+
+**Observed:**
+- **Page:** the Plant Monitor page loads.
+- **Product status:** inactive (dead) and disabled; the "plant-monitor is not running" banner appears.
+- **Light:** 644.167 lux (644167 millilux, raw 773), band "moderate", valid. This is consistent with the bands: 100 ≤ 644.167 < 1000 lux.
+- **Soil:** 925 raw_counts, valid; the percentage says "Calibration needed".
+- **Freshness:** both readings show STALE, age 1 d 22 h. No earlier-boot label appears. That is expected, because the readings are from the current boot.
+- **Latest-failed rows:** both say "none in this run".
+- **Exporter:** snapshot #8754, updated 0 seconds ago.
+- **Processes:** all exited; light has 1 restart, hub and soil 0.
+- **Historical label:** the page explicitly says these are historical readings, not live measurements.
+
+**Unchecked (still pending):**
+- the certificate fingerprint comparison;
+- console errors;
+- a refused `plantmonitor` Cockpit login;
+- the exporter-stop banner and its recovery.
+
+**Automated coverage, not a substitute for a browser observation:**
+- earlier-boot STALE: Node `freshness: a reading from an earlier boot is STALE, never current`;
+- the dead exporter: `a dead exporter never leaves a reading CURRENT`;
+- failed rows: Python `test_failed_attempt_keeps_the_last_valid_reading` and Node `a failed attempt shows its cause, never a value`.
+
+**Michael:** his LAN observations, his written confirmation of the relayed agreements and his re-review are pending. They must come from him.
