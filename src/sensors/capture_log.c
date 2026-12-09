@@ -1,3 +1,11 @@
+/*
+ * src/sensors/capture_log.c: Capture text-log lines: one key=value line per
+ * sample, heartbeat and exit, each starting with LIVE or SIMULATED. Writes to
+ * a caller-owned stdio stream; the soak recorder and report (soak/kv.h) and
+ * tools/eval parse these lines, so a format change must be checked against
+ * them. Format: sensors/capture_log.h.
+ */
+
 #include "sensors/capture_log.h"
 
 #include <errno.h>

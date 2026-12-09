@@ -1,3 +1,9 @@
+/*
+ * src/sensors/capture_args.c: plant-capture option parsing, usage text and
+ * exit-status mapping. Pure: no device, clock or file is touched. Options:
+ * sensors/capture_args.h.
+ */
+
 #include "sensors/capture_args.h"
 
 #include "sensors/bh1750.h"

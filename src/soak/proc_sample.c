@@ -1,3 +1,9 @@
+/*
+ * src/soak/proc_sample.c: Parsers for /proc/PID/stat, /proc/PID/status and
+ * cmdline text, and the classification of a process as one of ours by name.
+ * Pure: the recorder reads the files. Field positions follow proc(5).
+ */
+
 #include "soak/proc_sample.h"
 
 #include <errno.h>

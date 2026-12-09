@@ -1,3 +1,9 @@
+/*
+ * src/storage/capture_record.c: Builds storage records from capture samples,
+ * including the flag and timestamp rules (0 means missing). Pure. Rules:
+ * storage/capture_record.h.
+ */
+
 #include "storage/capture_record.h"
 
 #include <string.h>

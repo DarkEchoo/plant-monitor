@@ -1,3 +1,9 @@
+/*
+ * src/sensors/i2c_mock.c: Scripted I2C mock: plays a caller-owned array of
+ * expected writes, reads and waits, and reports the first mismatch. Never
+ * sleeps; every device it opens is SIMULATED. Rules: sensors/i2c_mock.h.
+ */
+
 #include "sensors/i2c_mock.h"
 
 #include <string.h>

@@ -1,3 +1,10 @@
+/*
+ * src/ipc/wire.c: Wire v1: encode a capture sample as a storage record v1
+ * with hub sequence 0, check a received message against every single-message
+ * rule, and reassemble 48-byte messages from a stream with per-connection
+ * rules. Pure: no I/O. Contract and rule order: ipc/wire.h.
+ */
+
 #include "ipc/wire.h"
 
 #include "sensors/bh1750.h"

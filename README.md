@@ -55,12 +55,16 @@ demonstration must use live sensors.
 
 ## Repository map
 
-- `src/` - C17 systems core and early analysis scaffold
-- `include/` - public C headers
-- `tests/` - automated tests
+- `docs/codebase.md` - code guide: programs, modules, interfaces, tests, and how to make a change
+- `src/` - C17 systems core: sensors and capture, hub, storage, analysis, supervisor, soak tools
+- `include/` - public C headers (each module's contract)
+- `tests/` - automated tests (`make test`)
+- `deploy/systemd/` - the systemd unit and how to install and run it on the Pi
 - `docs/hardware-plan.md` - wiring plan
 - `docs/problem-memo.md` - M1 problem-memo draft
 - `docs/design.md` - M2 design-document outline
+- `EVALUATION.md` - M5 evaluation: timing, CPU and memory, faults, mechanism comparisons
+- `tools/eval/` - read-only scripts that reproduce the evaluation's numbers
 - `transcripts/` - raw per-partner Claude Code `.jsonl` copies
 - `promptlogs/` - one `PROMPTLOG.md` per partner
 

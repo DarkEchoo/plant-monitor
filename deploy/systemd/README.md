@@ -10,9 +10,11 @@ is the configuration for the 48-hour soak: every child is started with
 service was run on Jesse's Ubuntu desktop with fake children (see
 "Desktop evidence" below). On the Pi (systemd 257, Debian 13), only
 `systemd-analyze verify` has been run on a copy of the unit: no
-messages (`docs/reviews/M4-systemd-soak-pi-results.md`). It is **not installed or
-tested on the Pi**. Michael installs and enables it on the Pi, which
-needs sudo.
+messages (`docs/reviews/M4-systemd-soak-pi-results.md`). It was then
+installed on the Pi, tested there (Pi tests 2–4, 2026-12-04; see
+"Heartbeat evidence so far" below) and ran the 48-hour soak (2026-12-04
+to 12-06; `EVALUATION.md`, "Soak"). Michael installs and enables it on
+the Pi, which needs sudo.
 
 ## Before installing
 
@@ -340,9 +342,9 @@ that do not write to it: `storage-dump`, `plant-soak-report`, `less`,
 | Fake-child tests (SIMULATED) | `test_supervisor_linux` `test_hb_*` and `test_degraded`: `test-fake-child` sends scripted messages to the real supervisor (healthy, silent, never, malformed, partial, closed pipe, DEGRADED, SIGKILL after an ignored SIGTERM, a stop during a hang). | Desktop: pass |
 | Capture sender unit tests (SIMULATED) | `test_capture_hb_pipe`: the sender with scripted writes (EINTR, EAGAIN, EPIPE, EIO, a short write) and a real pipe (full, then closed). `test_capture_args`: `--heartbeat-fd`. | Desktop: pass |
 | Real capture code, fake I2C (SIMULATED) | `test_capture` `test_heartbeat_pipe`: the real `capture_run` with scripted I2C, the sender and a real pipe, decoded by the supervisor's reader. `test_supervisor_linux` `test_hb_capture_sim`: the real `plant-capture` main, built with a fake device that always fails (`test-capture-sim`, no `i2c_linux.c`), under the supervisor with `:hb=soil`: valid first heartbeat, DEGRADED without a restart, then `SIGSTOP` → hung → SIGKILL → restarted. | Desktop: pass |
-| Real `plant-capture` binary and sensors (LIVE) | Pi test 3 (2026-12-04): `heartbeat_first` within 60 s, 10 min with no hang, `kill -STOP` light: hung, SIGKILL after 15 s, restarted (`docs/reviews/M4-systemd-service-pi-results.md`). The soil-unplugged DEGRADED check is not done yet (needs power off). | Pi: pass, except DEGRADED **pending** |
+| Real `plant-capture` binary and sensors (LIVE) | Pi test 3 (2026-12-04): `heartbeat_first` within 60 s, 10 min with no hang, `kill -STOP` light: hung, SIGKILL after 15 s, restarted (`docs/reviews/M4-systemd-service-pi-results.md`). The soil-unplugged DEGRADED check is not done yet (needs power off; still listed as not tested in `EVALUATION.md`, section 6). | Pi: pass, except DEGRADED **pending** |
 | Hub sender (SIMULATED) | #34: `test_hub_linux` and the hub tests, plus a 75 s run of `plant-hub --simulated` under the supervisor as `hub:last:once:hb=hub`: first heartbeat after 13.5 ms, 8 valid, no hang, clean stop (`docs/reviews/M4-hub-heartbeat-pi-results.md`). | Pi: pass |
-| Hub under the supervisor without `:once`, real sensors (LIVE) | Pi tests 2–4 (2026-12-04): SIGKILL and `kill -STOP` of the hub: restarted, log recovered, numbering continued; the installed service restarted after `kill -9` of the supervisor, but the hub was SIGKILLed by systemd instead of exiting cleanly (see above). Reboot and Wi-Fi-off not done yet. | Pi: pass under the criteria as changed on 2026-12-04 (the two original criteria not met are recorded in the results file); reboot **pending** |
+| Hub under the supervisor without `:once`, real sensors (LIVE) | Pi tests 2–4 (2026-12-04): SIGKILL and `kill -STOP` of the hub: restarted, log recovered, numbering continued; the installed service restarted after `kill -9` of the supervisor, but the hub was SIGKILLed by systemd instead of exiting cleanly (see above). Reboot and Wi-Fi-off ran later on 2026-12-04 (`docs/reviews/M4-systemd-reboot-wifi-pi-results.md`; `EVALUATION.md`, section 4). | Pi: pass under the criteria as changed on 2026-12-04 (the two original criteria not met are recorded in the results file); reboot and Wi-Fi-off: pass |
 
 ## Desktop evidence (SIMULATED, Ubuntu desktop, systemd 259, 2026-12-03)
 

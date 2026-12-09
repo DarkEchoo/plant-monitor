@@ -1,3 +1,12 @@
+/*
+ * tests/test_i2c_transport.c: Tests for the I2C transport front end
+ * (sensors/i2c_transport.h) and the scripted mock (sensors/i2c_mock.h). Two
+ * fakes: the mock itself, driven by step scripts, and "canned" backends that
+ * count calls and return a preset result, to check argument checks and
+ * byte-count handling in the front end. SIMULATED: no bus, device or clock is
+ * used.
+ */
+
 #include "sensors/i2c_mock.h"
 #include "sensors/i2c_transport.h"
 
@@ -723,7 +732,7 @@ static void test_status_names(void)
 
 /*
  * test_stored_status_codes: these numbers are stored on disk (byte 36 of
- * the storage record proposed in PR #5), so they must never change. A
+ * the storage record, storage/record.h), so they must never change. A
  * renumbered or reordered enum fails here.
  */
 static void test_stored_status_codes(void)
@@ -735,6 +744,7 @@ static void test_stored_status_codes(void)
     assert(I2C_STATUS_SCRIPT_MISMATCH == 4);
 }
 
+/* main: run every test. */
 int main(void)
 {
     test_full_script_succeeds();

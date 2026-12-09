@@ -106,6 +106,10 @@ static void test_defaults(void)
     assert(c.light_target_set == 0);
     assert(c.light_interval_ns == 10 * S);
     assert(c.soil_interval_ns == 60 * S);
+    /* The moisture estimate's ends are provisional, not measured. */
+    assert(c.soil_estimate_dry_ref_counts == 300);
+    assert(c.soil_estimate_wet_ref_counts == 1000);
+    assert(c.soil_estimate_refs_measured == 0);
     assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_OK);
     assert(plant_analysis_init(&pa, NULL) == PLANT_ANALYSIS_OK);
     assert(memcmp(&pa.cfg, &c, sizeof c) == 0);
@@ -160,6 +164,15 @@ static void test_bad_config(void)
     plant_analysis_default_config(&c);
     c.soil_trend_min_change_counts = 0;
     assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_BAD_CONFIG);
+
+    /* The estimate's wet end must be above its dry end. */
+    plant_analysis_default_config(&c);
+    c.soil_estimate_wet_ref_counts = 300;
+    assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_BAD_CONFIG);
+    c.soil_estimate_wet_ref_counts = 299;
+    assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_BAD_CONFIG);
+    c.soil_estimate_wet_ref_counts = 301;
+    assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_OK);
 }
 
 /* test_arguments: NULL pointers change nothing. */
@@ -868,6 +881,166 @@ static void test_end_to_end(void)
     assert(res.advice == PLANT_ADVICE_LIGHT_ONLY);
 }
 
+/*
+ * test_moisture_estimate: the provisional estimate at every band edge,
+ * its rounding and clamping, nothing without a median, and no change to
+ * the soil state or advice (a band is never a watering instruction).
+ */
+static void test_moisture_estimate(void)
+{
+    plant_analysis_config c;
+    static const uint32_t counts[] = {
+        0, 299, 300, 399, 400, 599, 600, 650, 749, 750, 849, 850, 949,
+        950, 1000, 4095 };
+    /* round((counts - 300) x 100 / 700), clamped to 0..100 */
+    static const uint32_t pct[] = {
+        0, 0, 0, 14, 14, 43, 43, 50, 64, 64, 78, 79, 93, 93, 100, 100 };
+    static const plant_moisture_band band[] = {
+        PLANT_MOISTURE_VERY_DRY, PLANT_MOISTURE_VERY_DRY,
+        PLANT_MOISTURE_VERY_DRY, PLANT_MOISTURE_VERY_DRY,
+        PLANT_MOISTURE_NEEDS_WATER, PLANT_MOISTURE_NEEDS_WATER,
+        PLANT_MOISTURE_GETTING_DRY, PLANT_MOISTURE_GETTING_DRY,
+        PLANT_MOISTURE_GETTING_DRY, PLANT_MOISTURE_HEALTHY_DAMP,
+        PLANT_MOISTURE_HEALTHY_DAMP, PLANT_MOISTURE_MOIST,
+        PLANT_MOISTURE_MOIST, PLANT_MOISTURE_VERY_WET,
+        PLANT_MOISTURE_VERY_WET, PLANT_MOISTURE_VERY_WET };
+    unsigned i;
+
+    for (i = 0; i < sizeof counts / sizeof counts[0]; i++) {
+        fresh(NULL);
+        soil3(T0, counts[i]);
+        eval(T0);
+        assert(res.soil_moisture_have);
+        assert(res.soil_moisture_estimate_pct == pct[i]);
+        assert(res.soil_moisture_band == band[i]);
+        assert(!res.soil_estimate_refs_measured);
+        /* The estimate changes no decision: no DRY state, no WATER. */
+        assert(res.soil != PLANT_SOIL_DRY);
+        assert(res.advice != PLANT_ADVICE_WATER);
+        assert(!res.soil_dry_threshold_set);
+    }
+
+    /* The median is classified, not one reading: 380, 900, 905 -> 900. */
+    fresh(NULL);
+    assert(soil(T0 - 2 * S, 380, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0 - S, 900, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0, 905, 1) == PLANT_ANALYSIS_OK);
+    eval(T0);
+    assert(res.soil_median_counts == 900);
+    assert(res.soil_moisture_band == PLANT_MOISTURE_MOIST);
+    assert(res.soil_moisture_estimate_pct == 86);   /* 600 x 100 / 700 */
+
+    /* No estimate without a median, or from a sensor that is not OK. */
+    fresh(NULL);
+    eval(T0);
+    assert(!res.soil_moisture_have);
+    assert(res.soil_moisture_band == PLANT_MOISTURE_NONE);
+    soil3(T0, 850);
+    assert(soil(T0 + S, 850, 0) == PLANT_ANALYSIS_OK);   /* stale later */
+    eval(T0 + 200 * S);
+    assert(res.soil_status == PLANT_SENSOR_STALE);
+    assert(!res.soil_moisture_have);
+    fresh(NULL);
+    assert(soil(T0 - S, 850, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0, 850, 1) == PLANT_ANALYSIS_OK);
+    eval(T0);
+    assert(res.soil == PLANT_SOIL_COLLECTING);
+    assert(!res.soil_moisture_have);
+
+    /* Other ends (SIMULATED settings, not measured): the percentage
+     * follows them, rounding half up; measured is copied through. */
+    plant_analysis_default_config(&c);
+    c.soil_estimate_dry_ref_counts = 300;
+    c.soil_estimate_wet_ref_counts = 500;
+    c.soil_estimate_refs_measured = 1;
+    fresh(&c);
+    soil3(T0, 301);   /* 0.5% */
+    eval(T0);
+    assert(res.soil_moisture_estimate_pct == 1);
+    assert(res.soil_estimate_refs_measured);
+    fresh(&c);
+    soil3(T0, 600);
+    eval(T0);
+    assert(res.soil_moisture_estimate_pct == 100);
+}
+
+/*
+ * test_estimate_changes_no_advice: the estimate's settings never change
+ * a decision. The same SIMULATED readings with very different estimate
+ * ends give the same soil state, trend, light verdict, advice and
+ * settings, with and without a dry threshold (a SIMULATED setting, not
+ * a measured dry point), so DRY and WATER can occur and are compared.
+ */
+static void test_estimate_changes_no_advice(void)
+{
+    static const uint32_t counts[] = {
+        0, 322, 352, 353, 399, 400, 500, 599, 600, 601, 700, 749, 750,
+        794, 795, 849, 850, 949, 950, 1000, 4095 };
+    plant_analysis_result base;
+    plant_analysis_config def;
+    plant_analysis_config other;
+    unsigned i;
+    int dry;
+    int saw_water = 0;
+    int saw_drying = 0;
+
+    for (dry = 0; dry <= 1; dry++) {
+        plant_analysis_default_config(&def);
+        def.soil_dry_threshold_set = dry;
+        def.soil_dry_threshold_counts = 600;
+        memcpy(&other, &def, sizeof other);
+        other.soil_estimate_dry_ref_counts = 0;
+        other.soil_estimate_wet_ref_counts = 4095;
+        other.soil_estimate_refs_measured = 1;
+        for (i = 0; i < sizeof counts / sizeof counts[0]; i++) {
+            /* Full medians 1 h apart give a trend; light covers a day. */
+            fresh(&def);
+            light_run(T0, T0 + 25 * H, 336000);
+            soil5(T0 + 24 * H, 850);
+            eval(T0 + 24 * H);
+            soil5(T0 + 25 * H, counts[i]);
+            eval(T0 + 25 * H);
+            memcpy(&base, &res, sizeof base);
+
+            fresh(&other);
+            light_run(T0, T0 + 25 * H, 336000);
+            soil5(T0 + 24 * H, 850);
+            eval(T0 + 24 * H);
+            soil5(T0 + 25 * H, counts[i]);
+            eval(T0 + 25 * H);
+
+            assert(base.soil_readings_used == PLANT_SOIL_WINDOW_READINGS);
+            assert(base.trend_have);
+            assert(res.soil == base.soil);
+            assert(res.trend == base.trend);
+            assert(res.trend_have == base.trend_have);
+            assert(res.light == base.light);
+            assert(res.advice == base.advice);
+            assert(res.soil_median_counts == base.soil_median_counts);
+            assert(res.soil_dry_threshold_set == base.soil_dry_threshold_set);
+            assert(res.light_target_set == base.light_target_set);
+            /* Only the estimate itself may differ. */
+            assert(res.soil_moisture_band == base.soil_moisture_band);
+            assert(!base.soil_estimate_refs_measured &&
+                   res.soil_estimate_refs_measured);
+            if (base.advice == PLANT_ADVICE_WATER) {
+                saw_water = 1;
+            }
+            if (base.trend == PLANT_TREND_DRYING) {
+                saw_drying = 1;
+            }
+            /* Without a dry threshold there is never a watering
+             * instruction, whatever the band says. */
+            if (!dry) {
+                assert(base.soil != PLANT_SOIL_DRY);
+                assert(base.advice != PLANT_ADVICE_WATER);
+            }
+        }
+    }
+    assert(saw_water);    /* the comparison covered WATER */
+    assert(saw_drying);   /* and a trend beyond noise */
+}
+
 /* has_bad_char: 1 if s holds '=' or '"'. */
 static int has_bad_char(const char *s)
 {
@@ -903,6 +1076,22 @@ static void test_notes(void)
                   "not calibrated") != NULL);
     assert(strstr(plant_light_note(PLANT_LIGHT_TARGET_UNSET),
                   "no daily light target") != NULL);
+    for (i = PLANT_MOISTURE_NONE; i <= PLANT_MOISTURE_VERY_WET; i++) {
+        const char *n = plant_moisture_note((plant_moisture_band)i);
+
+        assert(n != NULL && !has_bad_char(n));
+        if (i != PLANT_MOISTURE_NONE) {
+            assert(strstr(n, "Estimate") != NULL);
+        }
+    }
+    assert(strstr(plant_moisture_note(PLANT_MOISTURE_VERY_WET),
+                  "not a sign of overwatering") != NULL);
+    assert(strstr(plant_moisture_note(PLANT_MOISTURE_VERY_WET),
+                  "overwatered") == NULL);
+    assert(strstr(plant_moisture_note(PLANT_MOISTURE_NEEDS_WATER),
+                  "not a watering instruction") != NULL);
+    assert(strstr(plant_moisture_note(PLANT_MOISTURE_VERY_DRY),
+                  "not a watering instruction") != NULL);
 }
 
 /* test_names: stable names, and UNKNOWN out of range. */
@@ -929,6 +1118,12 @@ static void test_names(void)
     assert(strcmp(plant_soil_trend_name(PLANT_TREND_DRYING), "DRYING") == 0);
     assert(strcmp(plant_soil_trend_name((plant_soil_trend)99),
                   "UNKNOWN") == 0);
+    assert(strcmp(plant_moisture_band_name(PLANT_MOISTURE_NEEDS_WATER),
+                  "NEEDS_WATER") == 0);
+    assert(strcmp(plant_moisture_band_name(PLANT_MOISTURE_HEALTHY_DAMP),
+                  "HEALTHY_DAMP") == 0);
+    assert(strcmp(plant_moisture_band_name((plant_moisture_band)99),
+                  "UNKNOWN") == 0);
 }
 
 /* main: run every SIMULATED analysis test; abort on the first failure. */
@@ -950,6 +1145,8 @@ int main(void)
     test_light_target();
     test_combine();
     test_end_to_end();
+    test_moisture_estimate();
+    test_estimate_changes_no_advice();
     test_notes();
     test_names();
     puts("SIMULATED plant analysis tests passed (hand-built records, fake "

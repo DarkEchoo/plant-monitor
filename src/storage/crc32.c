@@ -1,3 +1,8 @@
+/*
+ * src/storage/crc32.c: CRC-32/IEEE, computed bit by bit (no lookup table).
+ * Parameters and the check value are in storage/crc32.h.
+ */
+
 #include "storage/crc32.h"
 
 #define CRC32_POLY_REFLECTED UINT32_C(0xEDB88320)

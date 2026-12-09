@@ -1,3 +1,10 @@
+/*
+ * src/supervisor/supervisor.c: Supervisor policy: parse the child list,
+ * classify how a child ended, decide whether and when to restart it
+ * (backoff), and name results. No system calls, so every rule is tested with
+ * plain numbers. Rules: supervisor/supervisor.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "supervisor/supervisor.h"
@@ -139,6 +146,8 @@ static int parse_child(int argc, char **argv, int *i,
     }
     /* A ":hb" child gets two more arguments, "--heartbeat-fd 3". */
     max_args = SUPERVISOR_MAX_ARGS - (c->heartbeat_process != 0 ? 2 : 0);
+    /* c->argv borrows the strings of argv (and the static g_hb_* option
+     * strings): argv must outlive opt, as main's argv does. */
     while (*i < argc && strcmp(argv[*i], CHILD_SEPARATOR) != 0) {
         if (c->argc == max_args) {
             fprintf(err, "child '%s': at most %d arguments, program "

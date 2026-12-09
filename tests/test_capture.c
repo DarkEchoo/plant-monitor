@@ -1615,6 +1615,7 @@ static void test_heartbeat_pipe(void)
     assert(fclose(log) == 0);
 }
 
+/* main: run every test. */
 int main(void)
 {
     test_config_proposed();

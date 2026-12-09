@@ -27,6 +27,14 @@
  *   sign of overwatering. There is no measured dry point, so the dry
  *   threshold starts unset and no DRY state or watering instruction is
  *   ever produced without it.
+ * - Moisture estimate (PROVISIONAL): the same median on a straight line
+ *   from soil_estimate_dry_ref_counts (0%) to soil_estimate_wet_ref_counts
+ *   (100%), rounded and clamped, with a descriptive band from the
+ *   PLANT_MOISTURE_*_MIN_COUNTS bounds. The defaults, 300 and 1000, and
+ *   the bands were chosen by the team on 2026-12-08 without a dry-soil
+ *   measurement; they are not a calibration. The estimate is reported
+ *   only: it sets no soil state, no dry threshold and no advice, so a
+ *   band is never a watering instruction or a sign of overwatering.
  * - Soil trend: a 10-minute history of full 5-reading medians; the
  *   median now (also from 5 readings) against the newest one 1 h to
  *   80 min older. A change counts only when it is at least the noise
@@ -77,6 +85,17 @@
  * SOIL_CAPACITANCE_MAX_VALID_COUNTS (checked in src/hub/hub.c). */
 #define PLANT_SOIL_MAX_VALID_COUNTS UINT32_C(4095)
 
+/* Moisture estimate bands, on the soil median in raw counts (provisional,
+ * chosen 2026-12-08, not measured). Each runs up to the next one's
+ * minimum; below NEEDS_WATER is VERY_DRY. They are fixed counts, not
+ * derived from the estimate's ends: changing those ends does not move
+ * them, so they need their own review once soil is measured. */
+#define PLANT_MOISTURE_NEEDS_WATER_MIN_COUNTS 400u
+#define PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS 600u
+#define PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS 750u
+#define PLANT_MOISTURE_MOIST_MIN_COUNTS 850u
+#define PLANT_MOISTURE_VERY_WET_MIN_COUNTS 950u
+
 #define PLANT_STALE_INTERVALS 3u
 #define PLANT_FAILING_STREAK 3u
 
@@ -96,6 +115,9 @@ typedef struct {
     uint32_t soil_trend_min_change_counts;   /* a trend beyond noise */
     int soil_dry_threshold_set;              /* 0: not calibrated */
     uint32_t soil_dry_threshold_counts;      /* DRY: median <= this */
+    uint32_t soil_estimate_dry_ref_counts;   /* estimate 0%: provisional 300 */
+    uint32_t soil_estimate_wet_ref_counts;   /* estimate 100%: provisional 1000 */
+    int soil_estimate_refs_measured;         /* 0: provisional, not measured */
     int light_target_set;                    /* 0: plant not chosen */
     uint64_t light_target_lux_hours_per_day;
     uint64_t light_interval_ns;              /* capture's light interval */
@@ -133,6 +155,16 @@ typedef enum {
     PLANT_TREND_DRYING,
     PLANT_TREND_RISING
 } plant_soil_trend;
+
+typedef enum {
+    PLANT_MOISTURE_NONE = 0,         /* no soil median */
+    PLANT_MOISTURE_VERY_DRY,         /* under 400 */
+    PLANT_MOISTURE_NEEDS_WATER,      /* 400-599 */
+    PLANT_MOISTURE_GETTING_DRY,      /* 600-749 */
+    PLANT_MOISTURE_HEALTHY_DAMP,     /* 750-849 */
+    PLANT_MOISTURE_MOIST,            /* 850-949: moist or recently watered */
+    PLANT_MOISTURE_VERY_WET          /* 950 and up: check the soil */
+} plant_moisture_band;
 
 typedef enum {
     PLANT_ADVICE_NO_DATA = 0,
@@ -217,9 +249,13 @@ typedef struct {
     uint32_t soil_readings_used;
     int trend_have;
     int64_t soil_trend_counts_per_hour;
+    int soil_moisture_have;              /* with a soil median only */
+    uint32_t soil_moisture_estimate_pct; /* 0-100, provisional estimate */
+    plant_moisture_band soil_moisture_band;
 
     int light_target_set;                /* copies of the settings */
     int soil_dry_threshold_set;
+    int soil_estimate_refs_measured;
 } plant_analysis_result;
 
 /* plant_analysis_default_config: the measured references; nothing guessed. */
@@ -229,7 +265,8 @@ void plant_analysis_default_config(plant_analysis_config *cfg);
  * plant_analysis_init: an empty analysis with cfg (NULL: the defaults).
  * PLANT_ANALYSIS_BAD_CONFIG if the settings contradict each other: the
  * NEAR_AIR bound must be below the moist band, a set dry threshold must
- * lie between them, and both intervals must be nonzero.
+ * lie between them, both intervals must be nonzero, and the estimate's
+ * wet end must be above its dry end.
  */
 plant_analysis_status plant_analysis_init(plant_analysis *pa,
                                           const plant_analysis_config *cfg);
@@ -288,8 +325,10 @@ const char *plant_sensor_status_name(plant_sensor_status s);
 const char *plant_light_verdict_name(plant_light_verdict v);
 const char *plant_soil_state_name(plant_soil_state s);
 const char *plant_soil_trend_name(plant_soil_trend t);
+const char *plant_moisture_band_name(plant_moisture_band b);
 const char *plant_light_note(plant_light_verdict v);
 const char *plant_soil_note(plant_soil_state s, int dry_threshold_set);
 const char *plant_trend_note(plant_soil_trend t);
+const char *plant_moisture_note(plant_moisture_band b);
 
 #endif

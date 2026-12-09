@@ -4,8 +4,9 @@
 # #32, 2026-12-03; this is the configuration for the 48-hour soak
 # (every child with ":hb", the hub restarted like the others). It has
 # been checked with systemd-analyze verify on the Pi (systemd 257; see
-# docs/reviews/M4-systemd-soak-pi-results.md), but not yet installed or
-# tested there. See deploy/systemd/README.md for
+# docs/reviews/M4-systemd-soak-pi-results.md). It was then installed on
+# the Pi and ran the 48-hour soak (2026-12-04 to 12-06; EVALUATION.md,
+# "Soak"). See deploy/systemd/README.md for
 # installation (Michael, on the Pi), the tests needed before the soak,
 # and how to keep old evidence before a fresh run.
 #

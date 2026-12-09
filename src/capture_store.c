@@ -1,3 +1,10 @@
+/*
+ * src/capture_store.c: Per-sensor storage sink: writes the text log line and
+ * appends a storage record (storage/log_writer.h) for each sample, one log
+ * file per sensor. Used by plant-capture --store-dir only; the hub is the
+ * single writer in the deployed setup. Contract: capture_store.h.
+ */
+
 #include "capture_store.h"
 
 #include "sensors/capture_log.h"
