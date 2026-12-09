@@ -451,3 +451,8 @@ bug that you caught.
     - the `a63255c` exporter deployment is no longer "by inference";
     - the retest values are recorded (gap 8.1 s, catch-up 542.4 s, memory bound 32.8 MiB, not enforced);
     - the console errors are attributed to Cockpit 337's files, and the console is still not clean.
+- **The logs, read directly (2026-12-08):**
+  - **Prompt (summarized):** read the three original logs now in the notes folder; reconcile results and package/font attribution; no reruns or deployments; four items stay pending.
+  - **Confirmed:** the retest values; the `a63255c` deployment; the Cockpit 337 packages behind each console error, all unmodified. The font 404 is a path mismatch between `cockpit-system`'s CSS and `cockpit-ws`'s font location. The console is still not clean.
+  - **Corrected:** round 14's "exit 0" was not in the logs, which report "0 failed check(s)".
+  - **Found:** the 18:41 run's journal shows `pam_unix` authentication failures for `plantmonitor` and no `pam_listfile` line. The `pam_listfile` confirmation rests on the unseen `5b56de5` recheck log. The logs also show that the product account, which has sudo, allows SSH password login; this predates #41 and is out of its scope.

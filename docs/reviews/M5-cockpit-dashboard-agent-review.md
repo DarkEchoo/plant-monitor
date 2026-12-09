@@ -617,3 +617,62 @@ recorded, and no test was rerun.
 - the viewer account can log in over SSH with a password;
 - memory is not cgroup-enforced;
 - the exporter unit is runtime-only.
+
+## Round 15: the three Pi logs, read directly (2026-12-08)
+
+Jesse copied the original logs into his private notes folder, and the agent read them in full. They stay outside Git. No test was rerun and nothing was deployed.
+
+| Log (SHA-256) | Script run (Pi local time, -06:00) |
+|---|---|
+| `pm-pr41-retest-20261207-223415.txt` (`d40f19a6…86fda1`) | `pm-pr41-retest.sh`, 2026-12-07 22:34 |
+| `pm-pr41-readings-20261208-062338.txt` (`a3a4c1ba…a7092a`) | `pm-pr41-readings.sh`, 2026-12-08 06:23 |
+| `pm-pr41-final-check-20261208-184106.txt` (`5d5209a9…6035e6`) | `pm-pr41-final-check.sh` at `4d1f5e3`, 2026-12-08 18:41 |
+
+**Retest of `d374039`: confirmed.** The log ends "RESULT: 0 failed check(s)", with `pi_timing_check` reporting "0 failed, 0 not measured". It matches round 14.
+- Phases: checkout; the `MODE=system` sandbox check (OK, every unit setting applied); page; runtime unit; the 900 s timing check; preservation (10/10 soak entries, `storage-dump` sha256 `87f9bf44…403f3`).
+- Timing values:
+  - first heartbeat 0.096 s after the start line;
+  - catch-up 542.4 s;
+  - longest seq gap 8.1 s;
+  - snapshots kept advancing while dumps ran;
+  - 878 snapshots with no dump error;
+  - two dump runs seen; the last result was 1 file, 21,127 records, exit 0, 18.797 s;
+  - `NRestarts=0`.
+- Memory: an upper bound of 32.8 MiB, from main `VmHWM` 16,952 KiB plus dump `child_maxrss_kib` 16,592 KiB. Also `VmData` 20,124 KiB and `VmPeak` 163,360 KiB. The memory cgroup controller is off, so this is "NOT enforced on this kernel: measured only".
+- The SSH inspection (information only) matches the recorded limitation: `plantviewer` can log in with a password over both addresses. It also shows that the product account `plantmonitor`, which has sudo, can log in with a password over SSH. This predates #41, which does not change it. Tailscale SSH is off (`RunSSH: false`).
+
+**`a63255c` deployment: confirmed** ("RESULT: 0 failed check(s)").
+- The page was reinstalled from `a63255c` (it replaced exactly `d374039`'s page). The runtime unit was identical, so it was left in place.
+- Only the exporter was restarted, into a new invocation.
+- A 180 s snapshot check: 25 seq changes, longest gap 7.1 s. The snapshot carried the new `last_valid`/`last_failed` fields, so the new exporter code was running. Preservation passed (10/10).
+- **Correction to round 14:** the log reports 0 failed checks. It does not print the shell's exit status; exit 0 is Jesse's report.
+
+**Final check at `4d1f5e3`, step 0: package and font attribution, confirmed.**
+- **Installed packages:** `cockpit-bridge`, `cockpit-system` and `cockpit-ws`, all at 337-1+deb13u2. `dpkg --verify` reports all three unmodified.
+- **`unload` warnings:**
+  - `base1/cockpit.js.gz` belongs to `cockpit-bridge` and has 2 `unload` listeners;
+  - `shell/shell.js.gz` belongs to `cockpit-system` and has 3.
+  
+  These match the console's `cockpit.js` and `shell.js` sources. Our page has none.
+- **Font 404:** `shell/shell.css.gz` (`cockpit-system`) requests `url(./assets/fonts/RedHatText/RedHatTextVF.woff2)`, which is `shell/assets/fonts/…`.
+  - No installed file has that path.
+  - The file exists only as `/usr/share/cockpit/static/fonts/RedHatText/RedHatTextVF.woff2`, owned by `cockpit-ws`, and there are no symlinks.
+  - It is a path mismatch between files of the installed packages. Whether it comes from upstream or from Debian's packaging is not established.
+  - The log lists only the first 12 font URLs, sorted, so other font URLs in that CSS were not seen.
+- **Conclusion:** the console is still **not clean**. Its causes are now attributed, not removed.
+
+**Final check at `4d1f5e3`: other steps.** These were already recorded in round 12; the log adds one discrepancy.
+- Step 1 checked the configuration: `plantmonitor` is listed in `/etc/cockpit/disallowed-users`. The certificate SHA-256 shown was `1B:98:AD:4B:CF:12:B5:26:D4:25:04:A7:58:25:D4:BA:04:2C:48:3F:5B:7F:3E:36:0E:7A:26:C2:A0:31:82:6F`.
+- Step 3 stopped the exporter. Its "snapshot updating again" PASS compared a `FileNotFoundError` traceback with a number; this is the bogus PASS already withdrawn in round 12.
+- **Discrepancy: the refused login.**
+  - Step 4's journal shows two `pam_unix(cockpit:auth): authentication failure` lines for `user=plantmonitor` from a tailnet address, at 18:42:27 and 18:42:33. It shows no `pam_listfile` line.
+  - The script's filter would have shown one, because it keeps lines containing `cockpit` and `plantmonitor`, and its 10-line limit was not reached.
+  - So in this run, the journal does not show the `disallowed-users` rule refusing the account. It shows password authentication failing.
+  - Round 13 records Jesse's report that the journal showed `pam_listfile` refusing the account. That came from the later `5b56de5` recheck, whose log (`pm-pr41-page-recheck-5b56de5.sh`'s output) has not been seen.
+  - The refusal itself is not in doubt. What remains unverified by any log is that it came from `disallowed-users`.
+
+**Still pending:**
+- which tailnet's policy covers the Pi;
+- Michael's LAN browser observations;
+- his written confirmation of the relayed agreements;
+- his re-review and approval.

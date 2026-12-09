@@ -86,16 +86,21 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
 - **Cost limits:**
   - The exporter polls every 5 s. Each tick reads at most 1 MiB per log **and** stops reading after 2 s of wall time (`TICK_WORK_BUDGET_S`), after at least one 64 KiB chunk per log; the starting log rotates each tick. Under `CPUQuota=5%` each CPU millisecond costs about 20 ms of wall time, so a byte limit alone let one catch-up tick outlast the page's 15 s staleness limit on a slower CPU (the failed Pi timing run at `416f1b6`). With the time bound, a snapshot is still written every tick and catch-up just takes more ticks.
   - **No `storage-dump` starts while any log is catching up**, so the two never share the CPU quota (`--once`, used by tests, is the exception). The snapshot shows this as `storage.deferred_for_catch_up`. A missing or unreadable log does not count as catching up, so it cannot hold dumps back.
-  - **On the Pi:** the 900 s retest of `d374039`, which fails on a `storage-dump` error in any snapshot, passed, as Jesse reported from its log (`pm-pr41-retest-20261207-223415.txt`, not seen by the agent): catch-up 542.4 s, longest snapshot gap 8.1 s (the check's limit is 15 s), 878 snapshots with no `storage-dump` error, 21,127 records, dump exit 0. The dump's CPU counts against the 5% quota (30 s allows about 1.5 s of CPU), so it stays the tightest part: on the desktop, in one of two side-by-side emulations, both copies hit the 30 s limit.
+  - **On the Pi:** the 900 s retest of `d374039`, which fails on a `storage-dump` error in any snapshot, passed (`pm-pr41-retest-20261207-223415.txt`, read in review round 15):
+    - catch-up: 542.4 s; first heartbeat 0.096 s after start;
+    - longest snapshot gap: 8.1 s (the check's limit is 15 s); 878 snapshots with no `storage-dump` error;
+    - two dump runs were seen; the last result was 1 file, 21,127 records, exit 0, 18.8 s.
+
+    The dump's CPU counts against the 5% quota (30 s allows about 1.5 s of CPU), so it stays the tightest part: on the desktop, in one of two side-by-side emulations, both copies hit the 30 s limit.
   - It keeps at most 200 lines per log and 50 timeline events. The 512 KiB snapshot cap is enforced by trimming in steps (log lines, then report text, then storage tails).
   - `storage-dump` runs every 5 min on the 8 newest storage files, **in a background thread**, so a slow dump never delays a snapshot (the page shows "running" and the previous result). Each dump has a 30 s limit per file and 60 s per run. It waits for output with `select()`, so a silent hang is caught, and a stop request is noticed within 1 s.
   - The startup heartbeat is logged before the first tick's work, and the first `storage-dump` waits for the second tick and for catch-up to finish. Read, list and `/proc` failures go to the journal when they start, change or clear.
   - Service limits: `Nice=19`, idle I/O class, `CPUQuota=5%`, `MemoryMax=64M`, `TasksMax=8`.
   - **`MemoryMax=64M` is not enforced on the project Pi.** Its kernel boots with `cgroup_disable=memory`, so the memory controller is off: systemd cannot apply `MemoryMax=` and has no `MemoryPeak`. The line stays because it applies wherever the controller is on. On this Pi memory is **measured, not contained**:
     - each heartbeat, and a `dump_done` line after every dump, logs `maxrss_kib` (the exporter's own peak RSS, from `getrusage`) and `child_maxrss_kib` (the largest finished `storage-dump`). The child figure is an **upper bound**: Linux records the forked copy of the exporter before `exec`, so it is at least the exporter's own size;
-    - on the project Pi, the `d374039` retest reported a measured upper bound of 32.8 MiB against the 64 MiB budget, with the budget reported as NOT enforced (Jesse's report of the retest log);
+    - on the project Pi, the `d374039` retest measured an upper bound of 32.8 MiB against the 64 MiB budget, which is NOT enforced (memory controller off). The bound is the main process's `VmHWM` of 16,952 KiB plus a dump's `child_maxrss_kib` of 16,592 KiB. The main process's `VmData` was 20,124 KiB;
     - `tools/pi_timing_check.py` samples `VmHWM`, `VmPeak` and `VmData` of the main process from `/proc/<pid>/status`, adds the child bound, compares the sum with the 64 MiB budget, and says whether that budget is enforced. The sum counts the exporter twice, so it errs high. RSS does not include page cache, which `MemoryMax=` would count, so the two "64 MiB" figures are not the same measure. If no dump has finished, memory is NOT MEASURED.
-  - **Proposed containment without changing the kernel or rebooting** (not applied; it needs the Pi's measured values first): a per-process data limit, `LimitDATA=` (`RLIMIT_DATA`, enforced by the kernel without cgroups and inherited by `storage-dump`), set from the Pi's measured `VmData` with a margin. `LimitAS=` is unsuitable: on the desktop the exporter's virtual size (`VmPeak`, mostly thread stacks) was about 160 MiB while its resident peak was about 20 MiB. The exporter's own structures stay bounded by the caps above either way.
+  - **Proposed containment without changing the kernel or rebooting** (not applied; the `VmData` measured in the retest, above, is the first input): a per-process data limit, `LimitDATA=` (`RLIMIT_DATA`, enforced by the kernel without cgroups and inherited by `storage-dump`), set from the Pi's measured `VmData` with a margin. `LimitAS=` is unsuitable: on the desktop the exporter's virtual size (`VmPeak`, mostly thread stacks) was about 160 MiB while its resident peak was about 20 MiB. The exporter's own structures stay bounded by the caps above either way.
   - The page reads only while visible, and skips a tick while a read is still running.
 
 ## Readable sensor values (page only)
@@ -374,10 +379,12 @@ done stays **pending** and blocks the merge.
 
 **State on the project Pi (2026-12-08, as Jesse reported it):**
 - the retest of `d374039` (sandbox, 900 s timing, preservation) passed, with the values above;
-- the `a63255c` exporter deployment (`pm-pr41-readings.sh`) passed: exporter restarted, brief snapshot check and preservation, exit 0;
+- the `a63255c` deployment (`pm-pr41-readings.sh`, page and exporter) passed with 0 failed checks: the exporter restarted, a 180 s snapshot check had a longest gap of 7.1 s, and preservation passed;
 - the LAN listener is set up, and preservation passed after it;
 - the page runs `5b56de5`; Jesse's browser checks over Tailscale are done, and preservation passed after them;
-- the browser console is **not clean**: Cockpit's `unload` permissions-policy warnings and a 404 for the shell's font. Both come from Cockpit 337's own files, and the packages verified unmodified;
+- the browser console is **not clean**. Both causes are in the installed Cockpit packages (337-1+deb13u2), which `dpkg --verify` shows unmodified:
+  - **`unload` warnings:** from `unload` listeners in `base1/cockpit.js` (package `cockpit-bridge`) and `shell/shell.js` (`cockpit-system`);
+  - **font 404:** `shell/shell.css` (`cockpit-system`) requests `shell/assets/fonts/RedHatText/RedHatTextVF.woff2`, but no installed package has a file there. `cockpit-ws` installs it as `static/fonts/RedHatText/RedHatTextVF.woff2`;
 - Michael's browser check over the LAN is still pending, as is which tailnet's policy covers the Pi.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.
