@@ -16,18 +16,18 @@ with no network dependency. This is a team agreement, **not** instructor
 approval. The same limited exception is recorded in `CLAUDE.md` and
 `docs/design.md`.
 
-**Local-network access (Jesse's decision, 2026-12-08; Michael agreed, as
-relayed by Jesse on 2026-12-08, to authenticated LAN and Tailscale access
-while the product stays fully offline-capable; his written confirmation on
-PR #41 is requested):** the Pi is on Michael's local network, so
-Cockpit also listens on the Pi's own private LAN address
-(`cockpit-listen-lan.conf.example`, installed as `zz-lan.conf`). Any device on
-that LAN can reach the Cockpit login page; there is no router port
-forwarding and no internet exposure. `CLAUDE.md` already permits a LAN-only
-interface, so this is not part of the Tailscale exception. Because the whole
-LAN can reach the login page, the product account (`plantmonitor`) is listed
-in `/etc/cockpit/disallowed-users`: only the read-only viewer account can log
-in to Cockpit. SSH access is not changed by this.
+**Local-network access (Jesse's decision, 2026-12-08; Michael confirmed it in
+writing on PR #41, 2026-12-09 UTC: "I'm good with both local Wi-Fi and
+optional Tailscale access as long as the plant monitor works offline"):** the
+Pi is on Michael's local network, so Cockpit also listens on the Pi's own
+private LAN address (`cockpit-listen-lan.conf.example`, installed as
+`zz-lan.conf`). Any device on that LAN can reach the Cockpit login page; there
+is no router port forwarding and no internet exposure. `CLAUDE.md` already
+permits a LAN-only interface, so this is not part of the Tailscale exception.
+Because the whole LAN can reach the login page, the product account
+(`plantmonitor`) is listed in `/etc/cockpit/disallowed-users`: only the
+read-only viewer account can log in to Cockpit. SSH access is not changed by
+this.
 
 - This is an **explicit project exception** to the "A future LAN-only
   interface is permitted" wording in `CLAUDE.md`. A tailnet is private, but
@@ -127,10 +127,23 @@ OSHA 1926.56 and EN 12464), one band per factor of ten:
 - The bands **describe illumination only**. They do not say whether a particular plant gets enough light; that needs the plant's light target in the hub analysis, which is still unset.
 - Lux uses the datasheet's typical factor (about ±20%, no reference meter), so a reading near a band edge could belong to either band.
 
-**Soil: relative moisture %.** Michael agreed (as relayed by Jesse,
-2026-12-08) to leave the percentage out until the sensor is calibrated. The
-field name and format below are still a proposal for him to confirm. The
-page never computes a percentage. It shows
+**Soil: moisture percentage.** The earlier agreement to show no percentage
+until the sensor is calibrated is **superseded** by PR #44 (merged
+2026-12-09 UTC). The hub now writes a **provisional estimate** on its advice line:
+`soil_moisture_estimate_pct`, `soil_moisture_band`,
+`soil_moisture_refs=provisional` and `soil_moisture_note`. It comes from
+team-chosen ends (300 raw counts = 0%, 1000 = 100%) that are not a
+calibration (`docs/design.md`, "Moisture estimate").
+
+**This page does not show the estimate yet.** Showing it is planned for a
+follow-up PR (Jesse's decision, 2026-12-09 UTC; on #41, Michael asked for it
+"either here or in a follow-up PR"). The current page passes over those fields
+safely. It shows the raw counts, the hub's soil interpretation and
+"Calibration needed", which stays true: no measured dry and wet references
+exist.
+
+`soil_relative_moisture_pct` stays reserved for a measured calibration, and
+#44 deliberately does not write it. The page never computes a percentage. It shows
 one only when the hub's analysis writes `soil_relative_moisture_pct=<0-100>`
 on its advice line, from measured dry and wet references. That field does not
 exist yet. Until it does, the page shows **"Calibration needed (no measured dry
@@ -385,7 +398,12 @@ done stays **pending** and blocks the merge.
 - the browser console is **not clean**. Both causes are in the installed Cockpit packages (337-1+deb13u2), which `dpkg --verify` shows unmodified:
   - **`unload` warnings:** from `unload` listeners in `base1/cockpit.js` (package `cockpit-bridge`) and `shell/shell.js` (`cockpit-system`);
   - **font 404:** `shell/shell.css` (`cockpit-system`) requests `shell/assets/fonts/RedHatText/RedHatTextVF.woff2`, but no installed package has a file there. `cockpit-ws` installs it as `static/fonts/RedHatText/RedHatTextVF.woff2`;
-- Michael connected to Cockpit over the LAN, as Jesse relayed it. His own observations of the page are not reported, so his LAN browser check is still pending;
+- Michael's LAN browser check is done, in his own words on PR #41 (2026-12-09 UTC). He logged in as `plantviewer` from his Mac over the Pi's local IP and saw:
+  - the light and soil readings, the STALE labels and the stopped service status;
+  - the recovery timeline, 21,127 stored records with 0 bad records, and recent logs.
+  
+  He did not verify the certificate fingerprint or check the browser console;
+- the page's soil help text still says there is "no moisture percentage". That matches the Pi's `v0.1.0` hub, but not `main`'s, which writes the provisional estimate (#44). The page is kept identical to the Pi-tested `5b56de5`, and the follow-up PR that displays the estimate replaces this text;
 - Tailscale connectivity works as intended, as Jesse reported it. That is not verification of the tailnet's owner or access policy, or proof that other devices are denied; both are still pending.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.

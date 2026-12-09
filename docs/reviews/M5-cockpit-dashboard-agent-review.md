@@ -720,3 +720,49 @@ No log was supplied, no test was rerun, and nothing was deployed.
   - that unauthorized devices are denied.
   
   The tailnet-policy item stays **pending**.
+
+## Round 18: Michael's LAN results, the merge of main (#43, #44), integration tests and a focused review (2026-12-09 UTC)
+
+**Michael's LAN browser check: done, in his own words.** His comment on #41 (2026-12-09 04:03 UTC) says he logged in as `plantviewer` from his Mac over the Pi's local IP and saw:
+- the light and soil readings, the STALE labels and the stopped service status;
+- the recovery timeline, 21,127 stored records with 0 bad records, and recent logs.
+
+He did **not** verify the certificate fingerprint or check the browser console. Jesse also relayed that Michael confirmed the LAN browser results. No further observations and no approval are inferred.
+
+**Written confirmation of the access agreement.** The same comment says: "I'm good with both local Wi-Fi and optional Tailscale access as long as the plant monitor works offline."
+
+**Soil percentage.** The "no percentage until calibrated" agreement is superseded by PR #44 (merged 2026-12-09 UTC), which adds a provisional estimate to the hub's advice line. Michael asked to update the old wording and to show the estimate "either here or in a follow-up PR". **Jesse chose a follow-up PR.** #41 keeps its Pi-tested page, and its README and design wording are updated.
+
+**Merge of `main` (`b652296`).**
+- The only conflict was in `promptlogs/JessePromptLog/PROMPTLOG.md`, where both sides had appended. Both were kept and nothing was dropped: the reviewer counted 467 + 30 = 497 lines and matched both sides' diffs.
+- `main` changed no #41 file (`interface/`, `deploy/cockpit/`, `tests/interface/`, `tools/pi_timing_check.py`, `CLAUDE.md`). Its Makefile changes are comments only.
+- The page is identical to `5b56de5`, and the exporter and unit to `a63255c`, which are the versions on the Pi. **No redeploy is needed**, and the Pi timing (round 15) and preservation (round 16) evidence carries over.
+
+**Automated checks on the merged tree (desktop, WSL):**
+- `make`, `make test` and `make asan` exit 0, with no sanitizer report.
+- `make interface-test`: lint OK, Python 47/47, Node 36/36 (Windows `node.exe` v24).
+- `sandbox_check.sh` `MODE=user`: OK.
+- **Not run:** `make memcheck`, because Valgrind is not installed here (#44 reports it on the Pi). Also not run: the `MODE=system` sandbox check and Pi tests, since the deployed files are unchanged.
+
+**Integration check (desktop).**
+- A real advice line was produced by the merged hub code: a scratch copy of `test_hub` that saves the line from its estimate test, so the repository is unchanged. The line is 1,078 characters and SIMULATED, because the test's input is simulated.
+- **Exporter:** `parse_line` reads all 37 fields, including `soil_moisture_estimate_pct=79`, `soil_moisture_band=MOIST`, `soil_moisture_refs=provisional` and the quoted note.
+- **Page:** `relativeMoisture` still returns "Calibration needed (no measured dry and wet soil references)", and `soilInterpretation` returns the hub's median, references and note.
+- **Result:** the page passes over the estimate safely and shows no percentage.
+- **Caveat:** the Pi's product is `v0.1.0`, whose advice line has no estimate fields, so only this desktop check exercises the new fields.
+
+**Focused review (fresh-context agent): no blockers.**
+- **Clean:**
+  - the exporter's 1,600-character parse limit against the longest possible advice line (about 1,454 characters);
+  - new keys and quoted notes;
+  - the 400-character log-view cut;
+  - the advice keys the page reads (added to, never renamed);
+  - the merge.
+- **Should-fix, deferred:** the page's soil help text (`view.js`) says there is "no moisture percentage". That is still true for the Pi's `v0.1.0` hub, but not for `main`'s. Changing it would make the branch's page differ from the Pi-tested `5b56de5`, so it is recorded in the README and goes to the follow-up PR, which replaces the soil text.
+- **Nits, fixed:** dates written as "2026-12-09 UTC"; one long README line reflowed. Michael's LAN details were checked word for word against his PR comment.
+
+**Still pending:**
+- the Tailscale owner and access policy;
+- Michael's re-review and approval.
+
+**Follow-up:** the PR for the estimate display.

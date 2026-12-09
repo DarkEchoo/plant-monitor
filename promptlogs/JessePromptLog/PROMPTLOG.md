@@ -495,3 +495,11 @@ bug that you caught.
   - "proposed" wording in `docs/design.md` for implemented parts;
   - the dashboard not yet on `main`;
   - the `cpu-window.sh` items from #42.
+- **Integration with main and Michael's LAN results (2026-12-09 UTC):**
+  - **Prompt (summarized):** record Michael's confirmed LAN results; inspect the branch and Michael's merged calibration (#44); run the outstanding automated tests and a focused review; reuse the Pi evidence; request Michael's final re-review; tailnet policy and approval stay pending; no merge.
+  - **Found:** #41 conflicted with `main`, only in this file. Michael posted his own LAN results and the access confirmation on #41, and asked for the #44 estimate on the dashboard here or in a follow-up. Jesse chose a follow-up.
+  - **Done:**
+    - merged `main`; tests and sanitizers green on the merged tree;
+    - a real merged-hub advice line traced through the exporter and the page (safe, no percentage shown);
+    - updated the README and design wording;
+    - focused review: no blockers; one should-fix deferred to the follow-up, which keeps the Pi-tested page unchanged.
