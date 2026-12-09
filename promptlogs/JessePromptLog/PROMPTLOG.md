@@ -462,3 +462,6 @@ bug that you caught.
     - the recheck's journal shows `pam_listfile(cockpit:account)` refusing `plantmonitor`, which resolves round 15's discrepancy (the earlier attempt failed at the password);
     - the page-only redeploy and the final preservation are confirmed from their logs;
     - the manual stop/recovery stays Jesse's observation; the preservation log's seq is only consistent with a restart.
+- **LAN and Tailscale access (2026-12-08):**
+  - **Prompt (summarized):** record Michael's successful LAN connection as relayed by Jesse, without inferring his browser checks or approval. Record Jesse's Tailscale connectivity as confirmed, kept apart from the tailnet owner/policy and from proof that other devices are denied. Request only Michael's outstanding confirmation and re-review.
+  - **Result:** round 17 of the review record. Tailscale connectivity is a checked item, and the policy item stays open. Michael's LAN connection is a note under his still-open LAN check.

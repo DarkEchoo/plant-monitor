@@ -385,7 +385,8 @@ done stays **pending** and blocks the merge.
 - the browser console is **not clean**. Both causes are in the installed Cockpit packages (337-1+deb13u2), which `dpkg --verify` shows unmodified:
   - **`unload` warnings:** from `unload` listeners in `base1/cockpit.js` (package `cockpit-bridge`) and `shell/shell.js` (`cockpit-system`);
   - **font 404:** `shell/shell.css` (`cockpit-system`) requests `shell/assets/fonts/RedHatText/RedHatTextVF.woff2`, but no installed package has a file there. `cockpit-ws` installs it as `static/fonts/RedHatText/RedHatTextVF.woff2`;
-- Michael's browser check over the LAN is still pending, as is which tailnet's policy covers the Pi.
+- Michael connected to Cockpit over the LAN, as Jesse relayed it. His own observations of the page are not reported, so his LAN browser check is still pending;
+- Tailscale connectivity works as intended, as Jesse reported it. That is not verification of the tailnet's owner or access policy, or proof that other devices are denied; both are still pending.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.
 

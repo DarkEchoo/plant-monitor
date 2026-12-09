@@ -706,3 +706,17 @@ Jesse copied two more original logs into his private notes folder, and the agent
 - Michael's LAN browser observations;
 - his written confirmation of the relayed agreements;
 - his re-review and approval.
+
+## Round 17: LAN and Tailscale access, as Jesse reported them (2026-12-08)
+
+No log was supplied, no test was rerun, and nothing was deployed.
+
+- **Michael, over the LAN (relayed by Jesse):** Michael told Jesse he connected successfully through his LAN. This is Michael's result as Jesse relayed it, not Michael's own report on the PR.
+  - **Not reported:** whether he logged in as the viewer account, what the page showed, the certificate, and any of the other browser checks. None of them is inferred.
+  - His LAN browser check stays **pending**, as do his written confirmation of the relayed agreements and his re-review and approval.
+- **Jesse, over Tailscale:** access works as intended. This confirms **connectivity** from Jesse's tailnet device, which his browser checks in rounds 11 to 13 already used. It does **not** verify:
+  - which tailnet owns the Pi, or whose access policy applies;
+  - which devices that policy allows to reach port 9090;
+  - that unauthorized devices are denied.
+  
+  The tailnet-policy item stays **pending**.
