@@ -40,6 +40,12 @@ void plant_analysis_default_config(plant_analysis_config *cfg)
     /* Not measured: no dry point and no plant, so nothing is guessed. */
     cfg->soil_dry_threshold_set = 0;
     cfg->light_target_set = 0;
+    /* PROVISIONAL, not measured: the moisture estimate's ends, chosen by
+     * the team on 2026-12-08 as reference values, not measured dry or wet
+     * soil points. They drive the estimate only. */
+    cfg->soil_estimate_dry_ref_counts = 300;
+    cfg->soil_estimate_wet_ref_counts = 1000;
+    cfg->soil_estimate_refs_measured = 0;
     /* The capture defaults (docs/design.md, proposed rates). */
     cfg->light_interval_ns = UINT64_C(10) * PLANT_NS_PER_S;
     cfg->soil_interval_ns = UINT64_C(60) * PLANT_NS_PER_S;
@@ -53,6 +59,7 @@ static int config_ok(const plant_analysis_config *c)
 
     if (c->soil_moist_band_counts > c->soil_moist_ref_counts ||
         c->soil_trend_min_change_counts == 0 ||
+        c->soil_estimate_wet_ref_counts <= c->soil_estimate_dry_ref_counts ||
         c->light_interval_ns == 0 || c->soil_interval_ns == 0) {
         return 0;
     }
@@ -299,6 +306,48 @@ static plant_soil_state soil_state(const plant_analysis_config *c,
 }
 
 /*
+ * moisture_estimate_pct: the median on a line from the estimate's dry end
+ * (0%) to its wet end (100%), rounded half up, clamped to 0-100.
+ * config_ok makes wet > dry, so the span is never 0.
+ */
+static uint32_t moisture_estimate_pct(const plant_analysis_config *c,
+                                      uint32_t median)
+{
+    uint64_t span = (uint64_t)c->soil_estimate_wet_ref_counts -
+                    c->soil_estimate_dry_ref_counts;
+
+    if (median <= c->soil_estimate_dry_ref_counts) {
+        return 0;
+    }
+    if (median >= c->soil_estimate_wet_ref_counts) {
+        return 100;
+    }
+    return (uint32_t)(((uint64_t)(median - c->soil_estimate_dry_ref_counts) *
+                       100u + span / 2) / span);
+}
+
+/* moisture_band: the descriptive band of a median (plant_analysis.h). */
+static plant_moisture_band moisture_band(uint32_t median)
+{
+    if (median >= PLANT_MOISTURE_VERY_WET_MIN_COUNTS) {
+        return PLANT_MOISTURE_VERY_WET;
+    }
+    if (median >= PLANT_MOISTURE_MOIST_MIN_COUNTS) {
+        return PLANT_MOISTURE_MOIST;
+    }
+    if (median >= PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS) {
+        return PLANT_MOISTURE_HEALTHY_DAMP;
+    }
+    if (median >= PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS) {
+        return PLANT_MOISTURE_GETTING_DRY;
+    }
+    if (median >= PLANT_MOISTURE_NEEDS_WATER_MIN_COUNTS) {
+        return PLANT_MOISTURE_NEEDS_WATER;
+    }
+    return PLANT_MOISTURE_VERY_DRY;
+}
+
+/*
  * soil_trend: against the newest history point 1 h to 80 min old.
  * 0 if there is none.
  */
@@ -433,6 +482,7 @@ plant_analysis_status plant_analysis_evaluate(plant_analysis *pa,
     memset(out, 0, sizeof *out);
     out->light_target_set = c->light_target_set;
     out->soil_dry_threshold_set = c->soil_dry_threshold_set;
+    out->soil_estimate_refs_measured = c->soil_estimate_refs_measured;
     out->light_status = sensor_status(&pa->light, c->light_interval_ns, now_ns);
     out->soil_status = sensor_status(&pa->soil, c->soil_interval_ns, now_ns);
 
@@ -447,6 +497,11 @@ plant_analysis_status plant_analysis_evaluate(plant_analysis *pa,
             out->soil = PLANT_SOIL_COLLECTING;
         } else {
             out->soil = soil_state(c, out->soil_median_counts);
+            /* Reported only: no state or advice depends on it. */
+            out->soil_moisture_have = 1;
+            out->soil_moisture_estimate_pct =
+                moisture_estimate_pct(c, out->soil_median_counts);
+            out->soil_moisture_band = moisture_band(out->soil_median_counts);
             /* The trend bound assumes 5-reading medians at both ends. */
             if (out->soil_readings_used == PLANT_SOIL_WINDOW_READINGS) {
                 out->trend_have =
@@ -632,6 +687,21 @@ const char *plant_soil_trend_name(plant_soil_trend t)
     return "UNKNOWN";
 }
 
+/* plant_moisture_band_name: see plant_analysis.h. */
+const char *plant_moisture_band_name(plant_moisture_band b)
+{
+    switch (b) {
+    case PLANT_MOISTURE_NONE: return "NONE";
+    case PLANT_MOISTURE_VERY_DRY: return "VERY_DRY";
+    case PLANT_MOISTURE_NEEDS_WATER: return "NEEDS_WATER";
+    case PLANT_MOISTURE_GETTING_DRY: return "GETTING_DRY";
+    case PLANT_MOISTURE_HEALTHY_DAMP: return "HEALTHY_DAMP";
+    case PLANT_MOISTURE_MOIST: return "MOIST";
+    case PLANT_MOISTURE_VERY_WET: return "VERY_WET";
+    }
+    return "UNKNOWN";
+}
+
 /* plant_light_note: see plant_analysis.h. */
 const char *plant_light_note(plant_light_verdict v)
 {
@@ -679,6 +749,32 @@ const char *plant_soil_note(plant_soil_state s, int dry_threshold_set)
                "This is not a sign of overwatering.";
     }
     return "Soil state unknown.";
+}
+
+/* plant_moisture_note: see plant_analysis.h. */
+const char *plant_moisture_note(plant_moisture_band b)
+{
+    switch (b) {
+    case PLANT_MOISTURE_NONE:
+        return "";
+    case PLANT_MOISTURE_VERY_DRY:
+        return "Estimate: very dry (provisional, not a watering "
+               "instruction). If the soil was not left to dry, check the "
+               "probe.";
+    case PLANT_MOISTURE_NEEDS_WATER:
+        return "Estimate: needs water (provisional, not a watering "
+               "instruction).";
+    case PLANT_MOISTURE_GETTING_DRY:
+        return "Estimate: getting dry.";
+    case PLANT_MOISTURE_HEALTHY_DAMP:
+        return "Estimate: healthy and damp.";
+    case PLANT_MOISTURE_MOIST:
+        return "Estimate: moist, or recently watered.";
+    case PLANT_MOISTURE_VERY_WET:
+        return "Estimate: very wet; check the soil. A high reading alone is "
+               "not a sign of overwatering.";
+    }
+    return "";
 }
 
 /* plant_trend_note: see plant_analysis.h. */
