@@ -1247,7 +1247,7 @@ static void test_advice_lines(void)
     assert(count_of(log, "event=advice ") == 1);
     assert(has(log, "event=advice mono_ns=100000000000 trigger=timer "
                     "advice=NO_DATA "
-                    "uncalibrated=light_target "
+                    "uncalibrated=light_target,soil_dry_threshold "
                     "light_status=NEVER_SEEN light=UNAVAILABLE "));
     assert(has(log, "soil_median_counts=none soil_readings_used=0 "
                     "soil_trend=UNKNOWN soil_trend_counts_per_hour=none "
@@ -1293,8 +1293,10 @@ static void test_advice_lines(void)
                         "soil_estimate_wet_ref_counts=1000 ") != NULL);
     assert(strstr(line, " soil_moisture_note=\"Estimate: moist, or "
                         "recently watered.") != NULL);
-    /* The dry threshold (500) is set by default; the light target is not. */
-    assert(strstr(line, " uncalibrated=light_target ") != NULL);
+    /* The default dry threshold (500) is set but not measured, so it is
+     * still listed as not calibrated, with the unset light target. */
+    assert(strstr(line, " uncalibrated=light_target,soil_dry_threshold ")
+           != NULL);
     assert(strstr(line, "not a sign of overwatering") != NULL);
     assert(strstr(line, "cover under 80% of the last 24 complete hours")
            != NULL);

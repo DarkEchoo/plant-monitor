@@ -78,7 +78,9 @@ The soil reading is stored as a raw relative measurement. Since 2026-12-08 the
 hub's advice line also shows a provisional moisture percentage, from ends the
 team chose without measuring dry soil (300 raw counts as 0%, 1000 as 100%). It
 is labeled `soil_moisture_refs=provisional`, gives no watering instruction, and
-is not a calibration (`docs/design.md`, "Analysis as built"). To calibrate it,
+is not a calibration (`docs/design.md`, "Analysis as built"). Watering advice
+(`WATER`) comes separately from the soil median and the team's 500-count
+dry-soil threshold, which is also not a measured calibration. To calibrate it,
 record a dry reference, a normally watered reference, and repeated readings
 without moving the probe, for the selected plant, pot, and soil, then replace
 the provisional ends with the measured ones.

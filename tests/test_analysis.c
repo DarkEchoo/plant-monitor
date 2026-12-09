@@ -104,6 +104,7 @@ static void test_defaults(void)
     assert(c.soil_trend_min_change_counts == 75);
     assert(c.soil_dry_threshold_set == 1);
     assert(c.soil_dry_threshold_counts == 500);
+    assert(c.soil_dry_threshold_measured == 0);   /* a team choice */
     assert(PLANT_SOIL_DRY_THRESHOLD_COUNTS == 500);
     assert(c.light_target_set == 0);
     assert(c.light_interval_ns == 10 * S);
@@ -153,6 +154,14 @@ static void test_bad_config(void)
     c.soil_dry_threshold_counts = 353;
     assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_OK);
     c.soil_dry_threshold_counts = 794;
+    assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_OK);
+
+    /* A measured dry threshold must also be set. */
+    plant_analysis_default_config(&c);
+    c.soil_dry_threshold_set = 0;
+    c.soil_dry_threshold_measured = 1;
+    assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_BAD_CONFIG);
+    c.soil_dry_threshold_set = 1;
     assert(plant_analysis_init(&pa, &c) == PLANT_ANALYSIS_OK);
 
     /* A light target must be 1 to 2,000,000 lux-hours. */
@@ -214,6 +223,7 @@ static void test_empty(void)
     assert(!res.soil_have_median && !res.trend_have);
     assert(res.light_mlx_hours_24h == 0 && res.light_coverage_pct_24h == 0);
     assert(!res.light_target_set && res.soil_dry_threshold_set);
+    assert(!res.soil_dry_threshold_measured);
 }
 
 /* test_ignored: records the analysis cannot place are counted, unused. */
@@ -780,6 +790,13 @@ static void test_combine(void)
     plant_soil_state s;
     plant_soil_trend t;
 
+    /* DRY soil gives WATER while light is still collecting (the normal
+     * case for about 19 h after every hub start). */
+    assert(plant_analysis_combine(PLANT_LIGHT_INSUFFICIENT_DATA,
+           PLANT_SOIL_DRY, PLANT_TREND_STABLE, 1) == PLANT_ADVICE_WATER);
+    assert(plant_analysis_combine(PLANT_LIGHT_INSUFFICIENT_DATA,
+           PLANT_SOIL_DRY, PLANT_TREND_UNKNOWN, 1) == PLANT_ADVICE_WATER);
+
     /* Rule order, one cell each. */
     assert(plant_analysis_combine(PLANT_LIGHT_UNAVAILABLE,
            PLANT_SOIL_UNAVAILABLE, PLANT_TREND_UNKNOWN, 0)
@@ -1142,6 +1159,35 @@ static void test_default_watering(void)
     eval(T0);
     assert(res.soil == PLANT_SOIL_COLLECTING);
     assert(res.advice != PLANT_ADVICE_WATER);
+
+    /* The median decides: 3 dry readings of 5 give WATER. */
+    fresh(NULL);
+    assert(soil(T0 - 4 * S, 850, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0 - 3 * S, 450, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0 - 2 * S, 860, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0 - S, 455, 1) == PLANT_ANALYSIS_OK);
+    assert(soil(T0, 460, 1) == PLANT_ANALYSIS_OK);
+    eval(T0);
+    assert(res.soil_readings_used == 5);
+    assert(res.soil_median_counts == 460);
+    assert(res.advice == PLANT_ADVICE_WATER);
+
+    /* An hour after the hub starts, light is still collecting, and dry
+     * soil gives WATER, not COLLECTING. */
+    fresh(NULL);
+    light_run(T0, T0 + H, 336000);
+    soil3(T0 + H, 450);
+    eval(T0 + H);
+    assert(res.light_status == PLANT_SENSOR_OK);
+    assert(res.light == PLANT_LIGHT_INSUFFICIENT_DATA);
+    assert(res.soil == PLANT_SOIL_DRY);
+    assert(res.advice == PLANT_ADVICE_WATER);
+    /* ... and moist soil at the same time is still COLLECTING. */
+    fresh(NULL);
+    light_run(T0, T0 + H, 336000);
+    soil3(T0 + H, 850);
+    eval(T0 + H);
+    assert(res.advice == PLANT_ADVICE_COLLECTING);
 
     /* With a day of light and no light target, dry soil still gives
      * WATER, and the probe in air still gives CHECK_SOIL_PROBE. */

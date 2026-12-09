@@ -14,6 +14,18 @@
  * and is above the most a day could hold (54,612 lx x 24 h). */
 #define LIGHT_TARGET_MAX_LUX_HOURS UINT64_C(2000000)
 
+/* The moisture bands must stay in order with every one non-empty, even
+ * if PLANT_SOIL_DRY_THRESHOLD_COUNTS (which sets GETTING_DRY) changes. */
+_Static_assert(PLANT_MOISTURE_NEEDS_WATER_MIN_COUNTS <
+               PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS &&
+               PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS <
+               PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS &&
+               PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS <
+               PLANT_MOISTURE_MOIST_MIN_COUNTS &&
+               PLANT_MOISTURE_MOIST_MIN_COUNTS <
+               PLANT_MOISTURE_VERY_WET_MIN_COUNTS,
+               "moisture bands out of order or empty");
+
 /* ---- settings ---- */
 
 /* plant_analysis_default_config: see plant_analysis.h. */
@@ -43,6 +55,7 @@ void plant_analysis_default_config(plant_analysis_config *cfg)
      * requires, so a probe in air still gives CHECK_SOIL_PROBE. */
     cfg->soil_dry_threshold_set = 1;
     cfg->soil_dry_threshold_counts = PLANT_SOIL_DRY_THRESHOLD_COUNTS;
+    cfg->soil_dry_threshold_measured = 0;
     /* No plant chosen, so no light target. */
     cfg->light_target_set = 0;
     /* PROVISIONAL, not measured: the moisture estimate's ends, chosen by
@@ -73,6 +86,9 @@ static int config_ok(const plant_analysis_config *c)
     moist_min = (uint64_t)c->soil_moist_ref_counts -
                 c->soil_moist_band_counts;
     if (near_air_max >= moist_min) {
+        return 0;
+    }
+    if (c->soil_dry_threshold_measured && !c->soil_dry_threshold_set) {
         return 0;
     }
     if (c->soil_dry_threshold_set &&
@@ -487,6 +503,7 @@ plant_analysis_status plant_analysis_evaluate(plant_analysis *pa,
     memset(out, 0, sizeof *out);
     out->light_target_set = c->light_target_set;
     out->soil_dry_threshold_set = c->soil_dry_threshold_set;
+    out->soil_dry_threshold_measured = c->soil_dry_threshold_measured;
     out->soil_estimate_refs_measured = c->soil_estimate_refs_measured;
     out->light_status = sensor_status(&pa->light, c->light_interval_ns, now_ns);
     out->soil_status = sensor_status(&pa->soil, c->soil_interval_ns, now_ns);

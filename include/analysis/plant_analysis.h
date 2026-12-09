@@ -25,9 +25,12 @@
  *   (docs/reviews/M4-sensor-calibration-results.md): air about 322 raw
  *   counts and moist soil about 850. 850 is the moist reference, not a
  *   sign of overwatering. The dry threshold is PLANT_SOIL_DRY_THRESHOLD_
- *   COUNTS (500), chosen by the team on 2026-12-09 from the same
- *   references as the moisture estimate, not from a measured dry-soil
- *   point: a median at or below it is DRY, which gives watering advice.
+ *   COUNTS (500), chosen by the team on 2026-12-09 from the air and
+ *   freshly watered references and published readings of the same
+ *   sensor, not from a measured dry-soil point: a median at or below it
+ *   is DRY, which gives watering advice. soil_dry_threshold_measured
+ *   stays 0 until dry soil is measured, so the hub keeps listing the
+ *   threshold as not calibrated (uncalibrated=...).
  *   NEAR_AIR (air + 30 = 352 or less) is checked first, so a probe out of
  *   the soil gives CHECK_SOIL_PROBE, never a watering instruction.
  * - Moisture estimate (PROVISIONAL): the same median on a straight line
@@ -92,8 +95,9 @@
 
 /* The default dry-soil threshold in raw counts: a soil median at or
  * below it is DRY (watering advice). Chosen by the team on 2026-12-09
- * from the air and freshly watered references and the moisture
- * estimate's scale; not a measured dry-soil point. */
+ * from the air and freshly watered references, published readings of
+ * the same sensor and the moisture estimate's scale; not a measured
+ * dry-soil point. */
 #define PLANT_SOIL_DRY_THRESHOLD_COUNTS 500u
 
 /* Moisture estimate bands, on the soil median in raw counts (provisional,
@@ -129,6 +133,7 @@ typedef struct {
     uint32_t soil_trend_min_change_counts;   /* a trend beyond noise */
     int soil_dry_threshold_set;              /* default 1 (500 counts) */
     uint32_t soil_dry_threshold_counts;      /* DRY: median <= this */
+    int soil_dry_threshold_measured;         /* 0: team choice, not measured */
     uint32_t soil_estimate_dry_ref_counts;   /* estimate 0%: provisional 300 */
     uint32_t soil_estimate_wet_ref_counts;   /* estimate 100%: provisional 1000 */
     int soil_estimate_refs_measured;         /* 0: provisional, not measured */
@@ -269,6 +274,7 @@ typedef struct {
 
     int light_target_set;                /* copies of the settings */
     int soil_dry_threshold_set;
+    int soil_dry_threshold_measured;
     int soil_estimate_refs_measured;
 } plant_analysis_result;
 
@@ -280,8 +286,9 @@ void plant_analysis_default_config(plant_analysis_config *cfg);
  * plant_analysis_init: an empty analysis with cfg (NULL: the defaults).
  * PLANT_ANALYSIS_BAD_CONFIG if the settings contradict each other: the
  * NEAR_AIR bound must be below the moist band, a set dry threshold must
- * lie between them, both intervals must be nonzero, and the estimate's
- * wet end must be above its dry end.
+ * lie between them, a measured dry threshold must be set, both
+ * intervals must be nonzero, and the estimate's wet end must be above
+ * its dry end.
  */
 plant_analysis_status plant_analysis_init(plant_analysis *pa,
                                           const plant_analysis_config *cfg);

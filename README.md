@@ -191,15 +191,18 @@ check, run it after stopping the service.
 
 This version has a dry-soil threshold of 500 raw counts, and no light
 target (there is no setting for one). When the smoothed soil value (the
-median of the last 5 readings) is 500 or less, the advice is `WATER`. At
+median of up to 5 valid readings from the last 10 minutes, at least 3) is
+500 or less, the advice is `WATER`. At
 352 or less, the value is close to the probe's reading in air, so the
 advice is `CHECK_SOIL_PROBE` instead of `WATER`. Otherwise the advice starts
 as `NO_DATA`, is `COLLECTING` until the readings cover 80% of a full 24
 hours (about 19 to 20 hours), and is then `UNCALIBRATED`. The
-`uncalibrated=` field names what is missing (`light_target`). The analysis
-starts empty whenever the hub starts, so a restart or reboot starts
-`COLLECTING` again. If a sensor is not working, the advice is `SOIL_ONLY` or
-`LIGHT_ONLY` instead.
+`uncalibrated=` field names what is not calibrated: `light_target`, and
+`soil_dry_threshold`, because 500 is a team choice and not a measured
+dry-soil point. The analysis starts empty whenever the hub starts, so a
+restart or reboot starts `COLLECTING` again. If a sensor is not working, the
+advice is `SOIL_ONLY` or `LIGHT_ONLY` instead, unless the soil alone calls
+for `WATER` or `CHECK_SOIL_PROBE`.
 
 ### Simulated demo (no hardware)
 
@@ -300,7 +303,10 @@ are not in git (`tools/eval/README.md`).
   chosen by the team from our sensor's readings in air (about 322) and in
   freshly watered soil (about 850) and from published readings of the same
   sensor. Completely dry soil was never measured, so both are approximate.
-  The `WATER` advice has not been run on the Pi with real dry soil.
+  The `WATER` advice has not been run on the Pi with real dry soil. There
+  is no hysteresis: while the soil dries slowly through about 480 to 520
+  counts, the advice can switch between `WATER` and the other codes from
+  one minute to the next.
 - **Not built:** storage-file rotation, the 32 MiB storage cap and 30-day
   deletion. The hub writes one storage file, which grows by about 0.46 MiB a
   day with no limit, and the text logs also grow. A larger log makes the hub

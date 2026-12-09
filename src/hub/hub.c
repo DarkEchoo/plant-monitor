@@ -736,16 +736,22 @@ static uint64_t ignored(const plant_sensor_track *tr)
     return tr->untimed + tr->out_of_order + tr->out_of_range;
 }
 
-/* uncalibrated_list: the settings not calibrated yet, or "none". */
+/*
+ * uncalibrated_list: the settings not calibrated yet, or "none". A dry
+ * threshold counts as calibrated only when it is set AND measured: the
+ * default 500 is a team choice, so it stays listed while it drives DRY.
+ */
 static const char *uncalibrated_list(const plant_analysis_result *r)
 {
-    if (!r->light_target_set && !r->soil_dry_threshold_set) {
+    int dry_ok = r->soil_dry_threshold_set && r->soil_dry_threshold_measured;
+
+    if (!r->light_target_set && !dry_ok) {
         return "light_target,soil_dry_threshold";
     }
     if (!r->light_target_set) {
         return "light_target";
     }
-    if (!r->soil_dry_threshold_set) {
+    if (!dry_ok) {
         return "soil_dry_threshold";
     }
     return "none";
