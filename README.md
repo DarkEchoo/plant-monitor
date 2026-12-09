@@ -7,7 +7,9 @@ its soil need water?
 
 This is Jesse and Michael's CS-370 term project, at its final (TP3)
 submission. The system is built, tested on the Raspberry Pi with both live
-sensors, and evaluated (`EVALUATION.md`, code `v0.1.0`). The product works
+sensors, and evaluated (`EVALUATION.md`). The evaluation ran tag `v0.1.0`;
+`main` has changed since, mostly documentation and the provisional
+soil-moisture estimate (see "Results"). The product works
 fully offline: it makes no network calls, and no AI model or cloud service
 runs in it.
 
@@ -25,16 +27,17 @@ runs in it.
 - **Own storage layer.** The hub is the only writer of an append-only log of
   48-byte records with CRC-32. It batches records and calls `fdatasync` per
   batch (at most 32 records, or 59 s). At start it recovers the log: it keeps
-  every valid record, cuts a torn end, and refuses damage a torn write cannot
-  explain.
+  every valid record, keeps and counts damaged records in the middle, cuts a
+  torn end, and refuses damage a torn write cannot explain.
 - **Analysis and advice.** The hub logs one `advice` line every 60 s: light
   exposure over the last 24 complete hours, a smoothed soil value, a soil
   trend (drying or rising), and one advice code. A provisional soil-moisture
   percentage is shown for reading only. It is not a calibration and gives no
   watering instruction (see "Limits" below).
-- **Supervision.** `plant-supervisor` starts the hub and both captures, checks
-  a heartbeat from each one every 10 s, and restarts a process that crashes
-  or hangs. A systemd unit starts the supervisor at boot and restarts it if
+- **Supervision.** `plant-supervisor` starts the hub and both captures. Each
+  one sends it a heartbeat every 10 s. A process that crashes, sends no first
+  heartbeat within 60 s, or goes 30 s without one, is restarted with
+  backoff. A systemd unit starts the supervisor at boot and restarts it if
   it fails.
 - **Labels.** Every log line and record is `LIVE` or `SIMULATED`, and the two
   are never stored in the same file.
@@ -51,11 +54,13 @@ How the parts fit together: `docs/design.md`. The code, module by module:
 5. Adafruit 4424 cable (JST-SH to JST-PH): BH1750 to soil sensor
 6. A good 5 V, 2.5 A Micro-USB power supply, and a microSD card
 
-Both sensors use 3.3 V and share the Pi's I2C bus (SDA on physical pin 3,
-SCL on pin 5). Follow the wiring steps in
+Both sensors use 3.3 V and share the Pi's I2C bus. On the Pi's header: 3.3 V
+on physical pin 1 (never a 5 V pin), ground on pin 6, SDA on pin 3 and SCL
+on pin 5. Follow the wiring steps in
 [`docs/hardware-plan.md`](docs/hardware-plan.md). **Power the Pi off and
-unplug it before connecting or disconnecting any cable**, and check the pin
-labels, not just the wire colors.
+unplug it before connecting or disconnecting any cable.** Check the pin
+labels, not just the wire colors, and check that each cable really fits;
+do not trust its name. Keep the Pi and the connectors away from water.
 
 ## Set up a clean Raspberry Pi
 
@@ -104,10 +109,11 @@ Pi as the user that will run the monitor.
    ./build/sensor-diag --bus 1
    ```
 
-   Every line should start with `LIVE` and show `valid=1`. A failed reading
-   prints `valid=0 value=none` with the failing stage. Light is in millilux;
-   soil is raw counts. `docs/hardware-acceptance.md` has the full hardware
-   check.
+   Every line starts with `LIVE`. Each `event=measure` line should show
+   `valid=1` (light in millilux, soil in raw counts); a failed reading shows
+   `valid=0 value=none`. The last line should be `LIVE event=summary
+   result=PASS failures=0 valid_readings=2/2` (one reading per sensor by
+   default). `docs/hardware-acceptance.md` has the full hardware check.
 
 ## Build and test
 
@@ -120,12 +126,16 @@ make clean      # remove build/
 ```
 
 - The tests use scripted, `SIMULATED` data. None of them needs the sensors.
-- The `*_linux` tests need Linux. On macOS, `make test` stops at
-  `test_i2c_linux`.
+- The build needs Linux: `make` and `make test` stop on macOS, because the
+  I2C backend uses Linux-only headers. Single targets such as
+  `make build/test_wire` still build there.
 - `make asan` fails before `main` on the stock Raspberry Pi kernel, which has
   a 39-bit address space. Our Pi runs a custom 48-bit kernel for it
   (`docs/reviews/M3-pi-asan-va48.md`). On a stock Pi, run `make asan` on a
   Linux desktop instead.
+- **Every Pi result in this project ran on that custom kernel**
+  (`6.18.50-plantmonitor-va48`). The service has not been tested on a stock
+  kernel, and the custom kernel's build steps are not recorded yet.
 - `CLAUDE.md` counts a change as done only when `make`, `make test` and the
   sanitizer checks pass.
 
@@ -154,6 +164,7 @@ plant-supervisor --run-dir /var/lib/plant-monitor/run
 ```
 
 It needs no network: the unit allows only Unix-domain sockets
+(`RestrictAddressFamilies=AF_UNIX`) and blocks all IP traffic
 (`IPAddressDeny=any`). Run only one instance. `deploy/systemd/README.md`
 explains every setting.
 
@@ -173,9 +184,13 @@ grep 'event=advice' /var/lib/plant-monitor/run/hub.log | tail -n 1
 summary records=… bad=0 sequence_breaks=0 … result=PASS`). For a complete
 check, run it after stopping the service.
 
-With no light target or dry-soil threshold set, the advice is `COLLECTING`
-for at least the first 20 hours, then `UNCALIBRATED`. The `uncalibrated=` field
-names what is missing.
+This version has no light target or dry-soil threshold (there is no setting
+for them), so the advice starts as `NO_DATA`, is `COLLECTING` until the
+readings cover 80% of a full 24 hours (about 19 to 20 hours), and is then
+`UNCALIBRATED`. The `uncalibrated=` field names what is missing. The analysis
+starts empty whenever the hub starts, so a restart or reboot starts
+`COLLECTING` again. If a sensor is not working, the advice is `SOIL_ONLY`,
+`LIGHT_ONLY` or `CHECK_SOIL_PROBE` instead.
 
 ### Simulated demo (no hardware)
 
@@ -208,9 +223,10 @@ blinking:
 sudo poweroff
 ```
 
-`sudo poweroff` or `sudo reboot` also stops the service in the same order.
-Pulling the power while it runs can lose the readings not yet synced, up to
-about 59 s. To keep the service from starting at boot:
+`sudo reboot` was tested to stop the service in the same order, and
+`sudo poweroff` uses the same systemd stop. Pulling the power while it runs
+can lose the readings not yet synced, up to about 59 s; a real power loss
+has not been tested. To keep the service from starting at boot:
 `sudo systemctl disable --now plant-monitor@$USER.service`.
 
 ## Optional: Cockpit dashboard
@@ -224,18 +240,23 @@ events and logs. It cannot change anything. A sandboxed exporter
 - **Not part of the product.** The monitor runs the same with the dashboard
   absent, stopped or broken, and with networking disconnected. The product
   unit is unchanged.
-- **Status:** it is in PR #41 (`cockpit-dashboard` branch) and is **not
-  merged into `main` yet**, so its files are not in this branch. Its setup,
-  tests (`make interface-test`) and Pi validation are in
-  `deploy/cockpit/README.md` on that branch.
-- **Access:** Cockpit listens on loopback, the team's Tailscale address and,
-  optionally, the Pi's private LAN address. Tailscale is a team exception
-  for this dashboard only. It is not instructor approval, and there is no
-  public exposure.
+- **Status:** proposed in PR #41 (`cockpit-dashboard` branch), where changes
+  have been requested. It is **not merged into `main`**, so its files are
+  not in this branch. Its setup, tests (`make interface-test`) and Pi
+  validation are in `deploy/cockpit/README.md` on that branch.
+- **Access, as proposed in PR #41:** Cockpit listens on loopback, the team's
+  Tailscale address and, optionally, the Pi's private LAN address. Tailscale
+  would be a team exception for this dashboard only, recorded in
+  `CLAUDE.md` when #41 merges. It is not instructor approval, and there is
+  no public exposure. The page also reads the product unit's status over
+  D-Bus.
 
 ## Results
 
-From `EVALUATION.md` (Raspberry Pi 3 B+, live sensors, code `v0.1.0`):
+From `EVALUATION.md` (Raspberry Pi 3 B+, custom kernel, live sensors, tag
+`v0.1.0`). The provisional soil-moisture estimate was added after these runs,
+so it was unit-tested on the Pi but is not in them. To rerun exactly what was
+evaluated, use `git checkout v0.1.0`.
 
 - **Soak:** the installed service ran about 50 h without a reboot. In the
   official 48-hour window no process restarted, and every reading the hub
@@ -243,14 +264,24 @@ From `EVALUATION.md` (Raspberry Pi 3 B+, live sensors, code `v0.1.0`):
   breaks, no duplicates.
 - **Faults:** after `kill -9` of a capture, the hub or the supervisor, the
   process was restarted and the hub recovered its log. Killing the hub loses
-  its unsaved batch, as designed. A reboot stopped the
+  its unsaved batch, as designed. A stopped (`kill -STOP`) capture or hub
+  was found hung after about 25 to 27 s and restarted. A reboot stopped the
   service in order and it came back on its own. Turning Wi-Fi off for 5
-  minutes changed nothing.
+  minutes changed nothing. Two Pi-test criteria were met only after both
+  partners changed them on 2026-12-04: after `kill -9` of the supervisor,
+  systemd killed the hub instead of letting it exit cleanly, and a stopped
+  hub lost 6 readings with only 1 logged as dropped (`EVALUATION.md`,
+  section 4).
 - **Load:** a second run, with all four cores busy for 30 minutes, lost no
-  readings and had no gaps.
+  readings and had no gaps, but the slowest wake-ups grew from 0.25 ms to
+  about 2.5 ms. The Pi hit its soft temperature limit for most of the run,
+  and its real CPU clock was not measured. This run used a hand-started
+  supervisor, not the service, and the end of its window was rebuilt from
+  the logs.
 
 Each number in `EVALUATION.md` names its evidence file. `tools/eval/` has the
-scripts that reproduce them.
+scripts that compute sections 1, 2, 3 and 5. They need the raw logs, which
+are not in git (`tools/eval/README.md`).
 
 ## Limits
 
@@ -258,8 +289,11 @@ scripts that reproduce them.
   and dry soil was never measured, so the device gives no "needs water"
   instruction. The soil-moisture percentage uses provisional ends (300 and
   1,000 raw counts) that the team chose without measuring dry and wet soil.
-- **Not built:** log-file rotation, the 32 MiB storage cap and 30-day
-  deletion (the hub writes one file), and the LAN interface on `main`.
+- **Not built:** storage-file rotation, the 32 MiB storage cap and 30-day
+  deletion. The hub writes one storage file, which grows by about 0.46 MiB a
+  day with no limit, and the text logs also grow. A larger log makes the hub
+  start more slowly (8.8 s at 1,000,000 records; the first heartbeat must
+  come within 60 s). The optional dashboard is not on `main` (see above).
 - **Not tested:** an unplugged sensor on the Pi, a real power loss, and
   running for weeks. `EVALUATION.md`, section 6, lists every limit.
 
@@ -277,7 +311,9 @@ scripts that reproduce them.
 - `docs/problem-memo.md` - the user and the problem (M1)
 - `docs/reviews/` - agent reviews and Pi results for each step
 - `EVALUATION.md` - timing, CPU and memory, faults, and mechanism comparisons
-- `tools/eval/` - read-only scripts that reproduce the evaluation's numbers
+- `docs/evaluation/` - figures for `EVALUATION.md`
+- `tools/eval/` - read-only analysis scripts for the evaluation's numbers, and
+  the load test's step scripts (`tools/eval/loadtest/`, which start processes)
 - `promptlogs/`, `reflections/`, `transcripts/` - each partner's prompt log,
   M5 reflection, and raw Claude Code `.jsonl` copies
 
