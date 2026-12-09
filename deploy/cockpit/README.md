@@ -9,14 +9,17 @@ with this absent, stopped or broken, and with networking disconnected.
 **Decision (team agreement; Michael confirmed it in writing in his
 re-review of PR #41, 2026-12-08 UTC):** Tailscale is allowed **only** for
 optional remote access to the read-only Cockpit dashboard. Cockpit on the Pi
-is reachable only over the team's private Tailscale tailnet (and loopback).
+is reachable over the team's private Tailscale tailnet and loopback, and
+(since the local-network decision below) the Pi's private LAN address.
 The sensors, hub, storage and supervisor remain fully functional offline,
 with no network dependency. This is a team agreement, **not** instructor
 approval. The same limited exception is recorded in `CLAUDE.md` and
 `docs/design.md`.
 
-**Local-network access (Jesse's decision, 2026-12-08; Michael's written
-agreement is pending on PR #41):** the Pi is on Michael's local network, so
+**Local-network access (Jesse's decision, 2026-12-08; Michael agreed, as
+relayed by Jesse on 2026-12-08, to authenticated LAN and Tailscale access
+while the product stays fully offline-capable; his written confirmation on
+PR #41 is requested):** the Pi is on Michael's local network, so
 Cockpit also listens on the Pi's own private LAN address
 (`cockpit-listen-lan.conf.example`, installed as `zz-lan.conf`). Any device on
 that LAN can reach the Cockpit login page; there is no router port
@@ -43,7 +46,8 @@ in to Cockpit. SSH access is not changed by this.
 ## Design
 
 ```
-Browser on a tailnet device ─Tailscale─► cockpit.socket (Tailscale IP:9090, 127.0.0.1:9090)
+Browser on a tailnet device ─Tailscale─► cockpit.socket (Tailscale IP:9090, 127.0.0.1:9090,
+Browser on the Pi's LAN ───────────────►                  optional private LAN IP:9090)
    └ Cockpit session of a personal viewer account (no sudo), group plantview
        └ this page: reads /run/plant-monitor-view/snapshot.json (≤ 600 KiB per read)
                     and the product unit's properties (D-Bus Properties.GetAll)
@@ -69,7 +73,7 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - Ages use `mono_ns` only, and only when the boot IDs match. A reading is stale after 2× its interval (20 s for light, 120 s for soil).
   - Ages are measured against the snapshot's clock. If the exporter stops updating (no new snapshot for 15 s, or a read error), no reading is shown as CURRENT: each one becomes STALE or UNKNOWN, and a banner says so.
   - **accepted** means a hub `accepted` line (arrived through the socket). **stored** means a later `store_sync` covers it, after `fdatasync`. `storage-dump` is shown separately.
-  - When the product is not running, a banner says the page shows the last completed run. That run's readings show as STALE, or UNKNOWN once the Pi has rebooted (the boot IDs differ).
+  - When the product is not running, a banner says the page shows the last completed run. That run's readings show as STALE: by age within the same boot, or "from an earlier boot" once the Pi has rebooted (the boot IDs differ). They are UNKNOWN only when their time or boot cannot be determined.
 - **Known gaps:**
   - Per-child heartbeat age is not logged by the supervisor. The page shows the age of each program's last log line instead.
   - If the supervisor is killed without writing `supervisor_exit`, its children still show their last logged state; the systemd unit state in the header is then the reliable signal.
@@ -80,7 +84,7 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
 - **Cost limits:**
   - The exporter polls every 5 s. Each tick reads at most 1 MiB per log **and** stops reading after 2 s of wall time (`TICK_WORK_BUDGET_S`), after at least one 64 KiB chunk per log; the starting log rotates each tick. Under `CPUQuota=5%` each CPU millisecond costs about 20 ms of wall time, so a byte limit alone let one catch-up tick outlast the page's 15 s staleness limit on a slower CPU (the failed Pi timing run at `416f1b6`). With the time bound, a snapshot is still written every tick and catch-up just takes more ticks.
   - **No `storage-dump` starts while any log is catching up**, so the two never share the CPU quota (`--once`, used by tests, is the exception). The snapshot shows this as `storage.deferred_for_catch_up`. A missing or unreadable log does not count as catching up, so it cannot hold dumps back.
-  - **Not yet shown on the Pi:** whether a dump on its own, after catch-up, fits its 30 s per-file limit. The dump's CPU also counts against the 5% quota (30 s allows about 1.5 s of CPU). The desktop emulation at 0.5% passed; the Pi retest decides.
+  - **On the Pi:** the 900 s retest of `d374039`, which fails on a `storage-dump` error in any snapshot, was reported passed by Jesse. Its measured values are not recorded, because the log was not pasted. The dump's CPU counts against the 5% quota (30 s allows about 1.5 s of CPU), so it stays the tightest part: on the desktop, in one of two side-by-side emulations, both copies hit the 30 s limit.
   - It keeps at most 200 lines per log and 50 timeline events. The 512 KiB snapshot cap is enforced by trimming in steps (log lines, then report text, then storage tails).
   - `storage-dump` runs every 5 min on the 8 newest storage files, **in a background thread**, so a slow dump never delays a snapshot (the page shows "running" and the previous result). Each dump has a 30 s limit per file and 60 s per run. It waits for output with `select()`, so a silent hang is caught, and a stop request is noticed within 1 s.
   - The startup heartbeat is logged before the first tick's work, and the first `storage-dump` waits for the second tick and for catch-up to finish. Read, list and `/proc` failures go to the journal when they start, change or clear.
@@ -115,7 +119,10 @@ OSHA 1926.56 and EN 12464), one band per factor of ten:
 - The bands **describe illumination only**. They do not say whether a particular plant gets enough light; that needs the plant's light target in the hub analysis, which is still unset.
 - Lux uses the datasheet's typical factor (about ±20%, no reference meter), so a reading near a band edge could belong to either band.
 
-**Soil: relative moisture %.** The page never computes a percentage. It shows
+**Soil: relative moisture %.** Michael agreed (as relayed by Jesse,
+2026-12-08) to leave the percentage out until the sensor is calibrated. The
+field name and format below are still a proposal for him to confirm. The
+page never computes a percentage. It shows
 one only when the hub's analysis writes `soil_relative_moisture_pct=<0-100>`
 on its advice line, from measured dry and wet references. That field does not
 exist yet. Until it does, the page shows **"Calibration needed (no measured dry
@@ -336,7 +343,9 @@ Each numbered step is a change to the Pi unless it says read-only.
    - the "not running" banner shows, both readings are STALE, restarts show
      light=1, and `storage-dump` shows 21,127 records with `bad=0`;
    - stopping the exporter (`sudo systemctl stop plant-monitor-view@<product-user>.service`)
-     turns the readings UNKNOWN within about 15 s;
+     brings up the "exporter is not updating" banner within about 15 s and
+     no reading shows CURRENT (the soak readings are already STALE and stay
+     STALE; start it again afterwards);
    - from a device on the Pi's local network, `https://<pi-lan-ip>:9090` shows the Cockpit login and the page works as the viewer;
    - logging in to Cockpit as the product account is refused (it is in `/etc/cockpit/disallowed-users`);
    - `ss -ltn` shows port 9090 on exactly `127.0.0.1`, the Tailscale IP and the Pi's LAN IP.
@@ -386,9 +395,18 @@ and `hub_drops` in the soak report should not change.
 
 ```sh
 sudo systemctl disable --now plant-monitor-view@<product-user>.service
-sudo rm /etc/systemd/system/plant-monitor-view@.service /etc/systemd/system/cockpit.socket.d/listen.conf
+sudo rm /etc/systemd/system/plant-monitor-view@.service
 sudo rm -r /usr/local/share/cockpit/plant-monitor
+# Cockpit's listeners: stop the socket BEFORE removing the drop-ins.
+# Without listen.conf's reset, cockpit.socket would fall back to its
+# default and listen on port 9090 on every interface.
+sudo systemctl disable --now cockpit.socket cockpit.service
+sudo rm -f /etc/systemd/system/cockpit.socket.d/listen.conf /etc/systemd/system/cockpit.socket.d/zz-lan.conf
+sudo systemctl daemon-reload
 ```
 
-Optionally also remove the Cockpit packages, the viewer account and the
-`plantview` group. The product is untouched either way.
+Then either remove the Cockpit packages, or keep them with `cockpit.socket`
+disabled. Do not re-enable the socket without a listen drop-in. Optionally
+also remove the viewer account and the `plantview` group, and the product
+account's line in `/etc/cockpit/disallowed-users`. The product is untouched
+either way.

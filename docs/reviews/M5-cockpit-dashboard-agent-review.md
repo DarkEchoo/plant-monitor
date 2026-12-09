@@ -6,7 +6,7 @@ plant monitor, on branch `cockpit-dashboard` (based on `2ac298a`).
   `interface/cockpit/plant-monitor/` (page), `deploy/cockpit/` (exporter
   unit, listen example, README) and `tests/interface/`.
 - Changed: `Makefile` (new `interface-test` target, separate from
-  `make test`), `docs/design.md` (one bullet recording the Tailscale-only
+  `make test`), `docs/design.md` (one bullet recording the, at the time, Tailscale-only
   access exception) and `.gitignore` (`__pycache__/`).
 - Not changed: product code, `deploy/systemd/plant-monitor@.service`, the
   Pi, `v0.1.0`, and the soak evidence.
@@ -307,13 +307,13 @@ All Pi results here are **as Jesse reported them**. The agent saw no raw logs, s
   - **Rollback:** the script prints exact rollback commands.
 - **Preservation after the LAN change: passed.**
 - **Pending:**
-  - the browser checks as `plantviewer`: Jesse over Tailscale, Michael over the LAN;
+  - the browser checks as the viewer account: Jesse over Tailscale, Michael over the LAN;
   - the measured values from the retest log;
   - Michael's re-review and approval.
 - **Remaining access limitations:**
   - **Tailscale:** which tailnet owns the Pi, whose access policy applies, and which devices that policy allows to reach port 9090 are not verified. No rules were changed.
-  - **LAN:** any device on the LAN can reach the Cockpit login page. Only the password protects it, and `plantviewer` is the only account meant to log in. The LAN address should be reserved by DHCP.
-  - **SSH:** `plantviewer` can still log in over SSH, since password authentication is on. The `DenyUsers` restriction is proposed, not applied.
+  - **LAN:** any device on the LAN can reach the Cockpit login page. Only the password protects it, and the viewer account is the only one meant to log in. The LAN address should be reserved by DHCP.
+  - **SSH:** the viewer account can still log in over SSH, since password authentication is on. The `DenyUsers` restriction is proposed, not applied.
   - **Certificate:** Cockpit's certificate is self-signed, so each browser must compare the SHA-256 fingerprint with the Pi's before accepting it.
 
 ## Round 8: readable sensor measurements (2026-12-08)
@@ -401,3 +401,35 @@ Jesse approved the proposal before coding.
 - on the Pi: `pm-pr41-readings.sh` (`a63255c`), then the page-only script, preservation, and the browser checks;
 - Michael's re-review;
 - the dry and wet soil references (Michael).
+
+## Round 10: Michael's agreements, #42's merge, final consistency pass (2026-12-08)
+
+**Michael's agreements, as relayed by Jesse on 2026-12-08** (not yet written on GitHub; his confirmation on #41 is requested):
+- authenticated access over the LAN and Tailscale, while the product stays fully offline-capable;
+- no soil moisture percentage until the sensor is calibrated.
+
+The README and `docs/design.md` now record both as relayed. The `soil_relative_moisture_pct` field name and format are still a proposal for him to confirm. `CLAUDE.md` is unchanged: it already permits a LAN-only interface, and its Tailscale exception still applies.
+
+**`main` moved:** #42 was merged at `d6fadee` (merge `d91037f`). #41 and `main` share no changed files. A trial merge (a local commit, not pushed) built, and passed `make test` and `make interface-test` (Python 47/47, Node 28/28).
+
+**Existing evidence for the deployment checks:**
+- Jesse's browser observation (soil row: `925 raw_counts · relative moisture %: Calibration needed`) can only appear with the `06c487b` page installed and the `a63255c` exporter running. Older pages have no such text, and an older exporter doesn't write `last_valid`. So both deployments are in place, by inference.
+- The logs of `pm-pr41-readings.sh` and `pm-pr41-page.sh`, including their preservation phases, were not pasted. Those results stay unconfirmed.
+
+**Final fresh-context consistency review** (whole PR plus the round 10 edits): 1 blocker, 4 should-fix items and 2 nits, all fixed.
+- **Blocker:** the README browser step expected the readings to turn UNKNOWN when the exporter stops. Since round 8, readings that are already STALE (the soak data) stay STALE, and the "exporter is not updating" banner appears. The step now says that.
+- **Should-fix:**
+  - The README and the page's "not running" banner still said earlier-boot readings show UNKNOWN; they show STALE. The banner is page text, so this needs a page redeploy.
+  - Tailscale-only wording was left over: the README decision, the design diagram, and `docs/design.md`.
+  - **Uninstall:** removing `listen.conf` with `cockpit.socket` still enabled would fall back to listening on every interface. It now stops the socket first and removes `zz-lan.conf` too.
+  - The README still called the Pi dump check "not yet shown"; it now says the retest was reported passed, with values not recorded.
+- **Nits:** the viewer account's real name was removed from this record's later rounds; a historical heading in round 1 was clarified.
+
+**Results:** `make interface-test`: lint OK, Python 47/47, Node 28/28.
+
+**Pending:**
+- Pi: the page-only redeploy for the banner text (no exporter restart), with preservation;
+- the logs of the earlier deployments;
+- Jesse's remaining browser items and Michael's LAN browser check;
+- the Tailscale policy owner;
+- Michael's written confirmation and his re-review.

@@ -145,7 +145,7 @@ function renderHeader(s) {
         s.logs.supervisor.state.supervisor && s.logs.supervisor.state.supervisor.state;
     if (supState === "exited" || (u && u.active && u.active !== "active"))
         banners.push(el("div", "pm-banner pm-banner-stopped",
-            "plant-monitor is not running. This page shows the last completed run; its readings are marked STALE (UNKNOWN if the Pi has rebooted since)."));
+            "plant-monitor is not running. This page shows the last completed run; its readings are marked STALE (or UNKNOWN when their time or boot cannot be determined)."));
     const ef = exporterFreshness();
     if (s && (ef.state === "STALE" || state.readError))
         banners.push(el("div", "pm-banner pm-banner-stopped",

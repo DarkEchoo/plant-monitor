@@ -402,3 +402,10 @@ bug that you caught.
   - **Agent findings:** no suitable soil references exist anywhere, so the page shows "Calibration needed". A future percentage is to come from Michael's hub analysis; the page only displays it. Bands are sourced from the Wikipedia "Lux" reference table.
   - **Review:** two passes; 2 should-fix items and 4 nits fixed.
   - **Not done:** the Pi deployment and the browser checks.
+- **Finishing #41 (2026-12-08):**
+  - **Prompt (summarized):** record Michael's relayed agreements (authenticated LAN and Tailscale access, product offline-capable; no soil % until calibrated); check #41 and #42; finish the review and deployment checks from existing evidence; no merge.
+  - **Found:**
+    - #42 was already merged by Michael after he dismissed our changes-requested review, citing "Jesse approves merge, via discord". Jesse says he did not approve the unseen revision. This is recorded, and nothing was changed on `main`.
+    - #41 merges cleanly with the new `main`.
+  - **Final consistency review:** 1 blocker (a browser step expecting UNKNOWN), 4 should-fix items and 2 nits, all fixed.
+  - **Pending:** the page redeploy, browser checks, Michael's confirmation and his review.
