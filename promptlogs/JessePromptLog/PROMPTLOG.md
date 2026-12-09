@@ -437,3 +437,10 @@ bug that you caught.
     - page only: catching-up, unit and exporter-not-current labels for process rows, and an "exporter not running" banner for a missing snapshot.
   - **Unchanged:** the exporter and unit; the product and soak evidence untouched.
   - **Still unconfirmed:** the certificate (not inferred from pressing Enter) and the refused login.
+- **Final checks (2026-12-08):**
+  - **Reported by Jesse:**
+    - the certificate matched; the `plantmonitor` login was refused (`pam_listfile`);
+    - after the `5b56de5` redeploy, the page showed STALE readings, exited process rows and a fresh snapshot;
+    - in a manual exporter stop, the banner appeared and cleared and the catch-up rows were labeled as history (no times measured; the script log says the structured step was skipped);
+    - final preservation: 0 failures, exit 0.
+  - **Recorded as reported.** Jesse's side is complete; the console warnings and access-policy limits remain; Michael's results are pending.

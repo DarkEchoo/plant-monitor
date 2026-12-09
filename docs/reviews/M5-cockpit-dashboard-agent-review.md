@@ -544,3 +544,41 @@ Five nits, all fixed. A re-check was clean.
 - the refused `plantmonitor` login (not reported).
 
 **Michael:** his LAN observations, written confirmation and re-review are pending.
+
+## Round 13: Jesse's final browser checks and preservation at `5b56de5` (2026-12-08, as he reported them)
+
+The agent saw none of these logs. Everything below is Jesse's report.
+
+**Deployment:** the page-only redeploy of `5b56de5` (`pm-pr41-page-recheck-5b56de5.sh`) was run. Its log records the structured exporter-stop step as **skipped**.
+
+**Browser, Jesse over Tailscale as the viewer account:**
+- **Certificate:** the browser's SHA-256 fingerprint matched the Pi's exactly.
+- **Product-account login:** Cockpit refused `plantmonitor` with "Permission denied"; the journal shows `pam_listfile` refused the account.
+- **After the redeploy:** the CHECKING EXPORTER badge cleared after waiting, and snapshot #239 showed "updated 0 seconds ago".
+  - The product stayed inactive (dead) and disabled, and every historical process row showed exited.
+  - Light read 644.167 lux, "moderate", STALE; soil read 925 raw_counts, "Calibration needed", STALE. Both latest-failed rows showed "none in this run".
+- **Exporter stop and recovery, a manual check done afterwards:**
+  - the exporter-stop banner appeared, and it cleared after the restart;
+  - the catch-up rows were explicitly labeled as history;
+  - the readings stayed STALE and the product stayed inactive.
+  
+  Transition times were not measured. There is no script log of this stop and start, and an earlier attempt's screenshot was lost. This is recorded as Jesse's observation, not as a structured script PASS.
+
+**Final preservation:** after the manual stop and recovery, `pm-pr41-preserve.sh` (sha256 3d2112cd…870f) ran with 0 failures, exit 0. Only that summary was reported, not the full output. Its checks:
+- product disabled and inactive; the exporter active, with its snapshot seq increasing;
+- access times, file state, the v0.1.0 checkout, the `storage-dump` hash and the soak manifest unchanged.
+
+**Jesse's browser checks are complete.** Every item on the checklist has been observed by him.
+
+**Remaining limitations:**
+- **Console: not clean.** The `unload` permissions-policy warnings (`cockpit.js`, `shell.js`) and the 404 for the shell's `RedHatTextVF.woff2` remain.
+  - Our page has no `unload` handler and no font URL, so it is ruled out.
+  - The package attribution on the Pi is unverified: the step 0 output was never pasted. Impact is not assessed beyond "the page renders and updates".
+  - No browser policy was weakened and no package was changed.
+- **Access policy:**
+  - Cockpit listens on the LAN, so any LAN device can reach its login page, protected only by the password.
+  - The viewer account can still log in over SSH with a password.
+  - Which tailnet's policy covers the Pi is not established.
+- **Memory:** measured only, not enforced by a cgroup limit (`cgroup_disable=memory`). The exporter's unit is runtime-only.
+- **Unrecorded values:** the measured values of the `d374039` retest. Several deployment logs (readings, page) were not seen, and those deployments are in place only by inference.
+- **Michael:** his LAN browser observations, his written confirmation of the relayed agreements, and his re-review are pending. They must come from him.
