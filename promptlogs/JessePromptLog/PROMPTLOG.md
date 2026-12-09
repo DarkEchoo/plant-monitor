@@ -503,3 +503,45 @@ bug that you caught.
     - a real merged-hub advice line traced through the exporter and the page (safe, no percentage shown);
     - updated the README and design wording;
     - focused review: no blockers; one should-fix deferred to the follow-up, which keeps the Pi-tested page unchanged.
+
+## Episode: soil-band display and external evidence (#51), 2026-12-09
+
+- **Prompts (summarized):**
+  - Find out why the deployed page still says "Calibration needed".
+  - Research published raw-count measurements of the same sensor and firmware, and check whether they support the existing bands.
+  - Show descriptive labels beside the raw counts, never a percentage. Classification stays in the hub.
+  - Preserve validity, timestamps, LIVE/SIMULATED and STALE, and keep historical data visibly historical.
+  - Open a PR for Michael. Do not deploy or touch the Pi.
+  - Later:
+    - run the fresh-context reviews;
+    - capture the intermittent ASan failure instead of trusting later passes;
+    - flag the `NEEDS_WATER` and "healthy" wording for Michael;
+    - commit under my repository-local identity, with the ASan failure as a documented exception to the green-state rule.
+- **Found:**
+  - **Why the page says "Calibration needed":**
+    - The Pi's `v0.1.0` hub writes no band.
+    - The page read only the reserved `soil_relative_moisture_pct`.
+    - The band display had been deferred from #41 and never done.
+  - **External evidence** (`docs/reviews/M5-soil-band-external-evidence.md`):
+    - Published measurements support only an air reading (about 320–360) and a high end near the sensor's limit.
+    - They support none of the interior band edges, so no hub threshold changed.
+    - #49's "published readings" had no source.
+- **Done:**
+  - The page shows the hub's band beside its raw median, always as a provisional reference band, with the advice line's label and freshness.
+  - The soil help text is now true for both hub versions.
+  - Tests cover band edges, invalid input and historical advice.
+- **Reviews:** two fresh-context rounds, no blockers (`docs/reviews/M5-soil-band-display-agent-review.md`).
+  - Round 1: 3 should-fix items, all fixed.
+  - Round 2: corrected the ASan record, which claimed more than the logs show.
+- **Agent mistakes caught:**
+  - The first `make asan` failure was piped through `grep | tail`, which lost the failing test's output.
+  - My first guess at the failing test (`test_soak_linux`) was stated before evidence. The captured failure was in `test_supervisor_linux`.
+  - The instrumented copy "passed" 60/60 only because its own diagnostic code masked the failure; 2 of those 60 runs actually reproduced it.
+- **ASan (unresolved):**
+  - `test_soak_linux` `test_real_process` failed on unchanged `main` (`467b63f`, run 7 of 7).
+  - `test_supervisor_linux` `test_parent_death_race` failed on this branch's identical C sources.
+  - Neither is fixed here. Any fix goes in a separate C-test PR.
+- **Pending:**
+  - Michael's review and approval of #51.
+  - Deployment to the Pi, a separate step (`deploy/cockpit/README.md`, "Showing soil bands on the Pi").
+  - Copying the raw M5 transcripts.

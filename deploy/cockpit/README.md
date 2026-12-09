@@ -439,6 +439,33 @@ During a later, separately authorized fresh run, also compare one hour with
 the page open and one hour with it closed: light sample spacing, latency
 and `hub_drops` in the soak report should not change.
 
+## Showing soil bands on the Pi (plan, not done)
+
+**Why this is needed.** Installing the #51 page alone shows "not reported by this hub version". The Pi's product hub is `v0.1.0`, and its advice line has no `soil_moisture_band`. Bands appear only when a hub from `main` (#44 and later) is running.
+
+**This is a separate, explicitly authorized step, after Michael approves and merges #51.** It changes product behaviour: #49's `WATER` advice becomes possible. So the team must agree to run past `v0.1.0`. The evaluated `v0.1.0` and its soak evidence stay as they are.
+
+**Team decisions needed first:**
+- **Where the new hub writes.**
+  - Appending to `/var/lib/plant-monitor` would mix new records into the soak evidence.
+  - A new data folder keeps the evidence apart, but `plant-monitor-view@.service`'s read paths must then change to match.
+- **What to call the release:** a new tag (for example `v0.2.0`) on the merged commit.
+
+**Minimum steps (power off before any hardware change; none is needed here):**
+1. **Preserve the evidence:**
+   - make a checksummed archive (`sha256sum` manifest) of `/var/lib/plant-monitor`, stored outside it;
+   - record `storage-dump` `result=PASS` on the stored logs.
+2. **Build without touching `v0.1.0`:** clone the tag into a new folder. `~/plant-monitor` stays at `v0.1.0` for rollback. Run `make` and `make test` on the Pi.
+3. **Point the service at the new build:** use a systemd drop-in for `plant-monitor@.service` that overrides `ExecStart=` to the new folder (and the chosen data folder). The unit file itself is not edited.
+4. **Reinstall the page** from the merged checkout (`/usr/local/share/cockpit/plant-monitor/`, as in "Install after merge"). The exporter is unchanged.
+5. **Restart and verify:**
+   - `systemctl restart plant-monitor@<product-user>`;
+   - a heartbeat within 60 s;
+   - after 3 valid soil readings (about 3 minutes at the 60 s interval), the hub's `advice` line contains `soil_moisture_band`;
+   - the page shows the band as LIVE and CURRENT, labelled provisional, beside the raw median;
+   - the old soak data still shows as historical (STALE).
+6. **Rollback:** remove the drop-in, `daemon-reload`, and restart. The Pi is back on `v0.1.0`.
+
 ## Uninstall
 
 ```sh
