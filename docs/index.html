@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plant Monitor — How It Works</title>
+<meta name="description" content="Plant Monitor (CS-370): the architecture diagrams, with an explanation of every component and how a reading travels from the sensors to storage and advice.">
+<!--
+  docs/index.html: the project's GitHub Pages site (served from main, /docs).
+  One self-contained page: no external scripts, fonts, styles or requests.
+  The two diagrams are loaded unchanged from docs/diagrams/.
+  The explanations follow README.md, docs/design.md, docs/codebase.md,
+  EVALUATION.md and the public headers; when they disagree, those win.
+-->
+<style>
+  :root {
+    --ink: #153147;
+    --ink-soft: #39566f;
+    --muted: #5b7187;
+    --line: #d6e1ec;
+    --bg: #f7f9fc;
+    --card: #ffffff;
+    --accent: #2f6f8f;
+    --green: #2e7d4f;
+    --green-bg: #e6f4ec;
+    --amber-bg: #fff4dc;
+    --amber: #8a5a00;
+    --violet-bg: #f1ecfb;
+    --radius: 14px;
+    --nav-h: 60px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: calc(var(--nav-h) + 16px); }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "DejaVu Sans", Arial, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+    line-height: 1.6;
+    font-size: 17px;
+  }
+  a { color: var(--accent); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.88em;
+    background: #eaf0f6;
+    padding: 0.08em 0.35em;
+    border-radius: 5px;
+  }
+  pre {
+    background: #10263a;
+    color: #e6eef6;
+    padding: 14px 16px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+
+  /* ---------- top navigation ---------- */
+  .nav {
+    position: sticky; top: 0; z-index: 50;
+    height: var(--nav-h);
+    display: flex; align-items: center; gap: 24px;
+    padding: 0 28px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav .brand { font-weight: 700; font-size: 18px; color: var(--ink); text-decoration: none; white-space: nowrap; }
+  .nav .brand span { color: var(--green); }
+  .nav ul { list-style: none; display: flex; gap: 4px; margin: 0; padding: 0; overflow-x: auto; }
+  .nav li a {
+    display: block; padding: 7px 12px; border-radius: 8px;
+    color: var(--ink-soft); text-decoration: none; font-size: 15px; white-space: nowrap;
+  }
+  .nav li a:hover { background: #eef3f8; color: var(--ink); }
+  .nav li a.active { background: var(--ink); color: #fff; }
+
+  /* ---------- layout ---------- */
+  main { padding: 0 28px 80px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .wide { max-width: 1600px; margin: 0 auto; }
+  section { padding-top: 56px; }
+  h1 { font-size: 44px; line-height: 1.15; margin: 0 0 14px; letter-spacing: -0.5px; }
+  h2 { font-size: 32px; margin: 0 0 8px; letter-spacing: -0.3px; }
+  h3 { font-size: 21px; margin: 34px 0 10px; }
+  .lead { font-size: 20px; color: var(--ink-soft); max-width: 820px; margin: 0 0 18px; }
+  .kicker { text-transform: uppercase; letter-spacing: 0.12em; font-size: 13px; font-weight: 700; color: var(--green); margin: 0 0 6px; }
+
+  .hero { padding-top: 48px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 8px; }
+  .pill {
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+    padding: 5px 14px; font-size: 14.5px; color: var(--ink-soft);
+  }
+  .quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 26px; }
+  .quick a {
+    display: block; text-decoration: none; color: var(--ink);
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px 18px; transition: border-color .15s, transform .15s;
+  }
+  .quick a:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .quick strong { display: block; font-size: 17px; }
+  .quick span { color: var(--muted); font-size: 15px; }
+
+  /* ---------- callouts and cards ---------- */
+  .note {
+    border-left: 4px solid var(--accent); background: #eef5fa;
+    padding: 12px 16px; border-radius: 0 10px 10px 0; margin: 16px 0; font-size: 16px;
+  }
+  .note.warn { border-left-color: #c58a12; background: var(--amber-bg); }
+  .note.green { border-left-color: var(--green); background: var(--green-bg); }
+  .note.sky { border-left-color: #7fb8e0; background: #eaf5fd; }
+  .note.sky p { margin: 6px 0; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px 14px;
+  }
+  .card h4 { margin: 0 0 2px; font-size: 18.5px; }
+  .card .src { font-size: 13.5px; color: var(--muted); margin-bottom: 8px; }
+  .card ul { margin: 6px 0 4px; padding-left: 20px; }
+  .card li { margin: 3px 0; font-size: 16px; }
+  .card p { margin: 6px 0; font-size: 16px; }
+  .tag {
+    display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+    padding: 2px 8px; border-radius: 6px; vertical-align: middle; margin-left: 6px;
+  }
+  .tag.core { background: var(--green-bg); color: var(--green); }
+  .tag.opt { background: var(--violet-bg); color: #5b3f8c; }
+  .tag.tool { background: #fbe7f2; color: #8a2f62; }
+
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 14px 0; }
+  .steps li {
+    counter-increment: step; position: relative;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 16px 12px 58px; margin: 10px 0; font-size: 16px;
+  }
+  .steps li::before {
+    content: counter(step); position: absolute; left: 14px; top: 12px;
+    width: 30px; height: 30px; border-radius: 50%;
+    background: var(--ink); color: #fff; font-weight: 700; font-size: 15px;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; font-size: 15.5px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #edf2f7; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-soft); }
+  tr:last-child td { border-bottom: 0; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; margin: 12px 0; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 15px; color: var(--ink-soft); margin: 10px 0 0; }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .legend svg { flex: none; }
+
+  /* ---------- diagram viewer ---------- */
+  .viewer {
+    position: relative; margin-top: 18px;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    overflow: hidden;
+    box-shadow: 0 6px 24px rgba(21, 49, 71, 0.06);
+  }
+  .viewer-bar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+    padding: 8px 10px; border-bottom: 1px solid var(--line); background: #fbfcfe;
+  }
+  .viewer-bar .title { font-weight: 600; font-size: 15px; margin-right: auto; padding-left: 6px; color: var(--ink-soft); }
+  .viewer-bar button, .viewer-bar a.btn {
+    font: inherit; font-size: 14.5px; line-height: 1;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 34px; padding: 0 12px;
+    background: var(--card); color: var(--ink);
+    border: 1px solid #c9d6e3; border-radius: 8px; cursor: pointer; text-decoration: none;
+  }
+  .viewer-bar button:hover, .viewer-bar a.btn:hover { border-color: var(--accent); background: #f2f7fb; }
+  .viewer-bar button:focus-visible, .viewer-bar a.btn:focus-visible, .stage:focus-visible { outline: 3px solid #7fb0d0; outline-offset: 1px; }
+  .viewer-bar .icon { width: 34px; padding: 0; justify-content: center; font-size: 19px; font-weight: 600; }
+  .viewer-bar .zoom-readout { min-width: 58px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14.5px; color: var(--ink-soft); }
+  .stage {
+    position: relative; height: min(78vh, 900px); min-height: 380px;
+    overflow: hidden; background:
+      linear-gradient(#f3f6fa 1px, transparent 1px) 0 0 / 24px 24px,
+      linear-gradient(90deg, #f3f6fa 1px, transparent 1px) 0 0 / 24px 24px,
+      #fafcfe;
+    cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .stage.dragging { cursor: grabbing; }
+  .stage img {
+    position: absolute; left: 0; top: 0; max-width: none;
+    transform-origin: 0 0; pointer-events: none;
+    -webkit-user-drag: none;
+  }
+  .stage .loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .viewer-hint { font-size: 13.5px; color: var(--muted); padding: 7px 14px; border-top: 1px solid var(--line); background: #fbfcfe; }
+  .viewer:fullscreen { border-radius: 0; display: flex; flex-direction: column; }
+  .viewer:fullscreen .stage { height: auto; flex: 1; }
+  .viewer.expanded {
+    position: fixed; inset: 0; z-index: 100; margin: 0; border-radius: 0;
+    display: flex; flex-direction: column;
+  }
+  .viewer.expanded .stage { height: auto; flex: 1; }
+
+  footer { border-top: 1px solid var(--line); margin-top: 70px; padding: 26px 28px 40px; color: var(--muted); font-size: 14.5px; }
+
+  @media (max-width: 760px) {
+    body { font-size: 16px; }
+    h1 { font-size: 32px; }
+    h2 { font-size: 26px; }
+    main { padding: 0 14px 60px; }
+    .nav { padding: 0 14px; gap: 12px; }
+    .nav .brand { font-size: 16px; }
+    .viewer-bar .title { flex-basis: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav class="nav" aria-label="Sections">
+  <a class="brand" href="#top">Plant <span>Monitor</span></a>
+  <ul>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#system">Complete system</a></li>
+    <li><a href="#core">Core modules</a></li>
+    <li><a href="#journey">A reading's journey</a></li>
+    <li><a href="#failures">Failures</a></li>
+    <li><a href="#results">Results &amp; limits</a></li>
+  </ul>
+</nav>
+
+<main id="top">
+
+<!-- ================= OVERVIEW ================= -->
+<section class="hero" id="overview">
+  <div class="wrap">
+    <p class="kicker">CS-370 term project · Jesse &amp; Michael</p>
+    <h1>Plant Monitor: how it works</h1>
+    <p class="lead">
+      A Raspberry Pi that measures one plant's light and soil moisture all day,
+      and turns both into one piece of plant-care advice. It helps answer two
+      questions: is the plant getting enough light where it is, and does its soil need water?
+    </p>
+    <div class="pills">
+      <span class="pill">Raspberry Pi 3 Model B+</span>
+      <span class="pill">BH1750 light · I²C 0x23</span>
+      <span class="pill">STEMMA soil · I²C 0x36</span>
+      <span class="pill">C17 systems core</span>
+      <span class="pill">Fully offline</span>
+      <span class="pill">No AI model or cloud service</span>
+    </div>
+    <p>
+      The product is a small set of single-threaded C processes. One capture process per sensor
+      reads its sensor on a fixed schedule and sends each reading to a <strong>hub</strong>
+      over a Unix-domain socket. The hub checks every reading, stores it in our own
+      <strong>append-only log</strong> on the microSD card, and runs the <strong>analysis</strong>
+      that writes an advice line every 60 seconds. A <strong>supervisor</strong> starts all of
+      them, watches their heartbeats and restarts any that crash or hang, and systemd starts the
+      supervisor at boot.
+    </p>
+    <div class="quick">
+      <a href="#system"><strong>Complete system diagram →</strong><span>Everything on the Pi: sensors, processes, files, and the optional dashboard and tools.</span></a>
+      <a href="#core"><strong>Core modules diagram →</strong><span>The C modules inside the product, their main types and functions.</span></a>
+      <a href="#journey"><strong>A reading's journey →</strong><span>One light reading, step by step, from the sensor to durable storage.</span></a>
+    </div>
+    <div class="note">
+      <strong>Using the diagrams:</strong> drag to move around, use the <strong>+</strong> and
+      <strong>−</strong> buttons (or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + scroll, or pinch) to zoom,
+      double-click to zoom in on a spot, and <strong>Full screen</strong> for the demo.
+      With a diagram selected, the keyboard works too: <kbd>+</kbd> <kbd>−</kbd>, arrow keys, and <kbd>0</kbd> to fit.
+    </div>
+  </div>
+</section>
+
+<!-- ================= COMPLETE SYSTEM ================= -->
+<section id="system">
+  <div class="wrap">
+    <p class="kicker">Diagram 1</p>
+    <h2>Complete system architecture</h2>
+    <p class="lead">Everything that runs on the Pi, and how data moves between it.</p>
+  </div>
+
+  <div class="wide">
+    <figure class="viewer" data-viewer aria-label="Complete system architecture diagram viewer">
+      <div class="viewer-bar">
+        <span class="title">Plant Monitor — Complete System Architecture</span>
+        <button type="button" class="icon" data-act="out" title="Zoom out" aria-label="Zoom out">−</button>
+        <span class="zoom-readout" aria-live="polite">100%</span>
+        <button type="button" class="icon" data-act="in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" data-act="fit" title="Fit the whole diagram">Fit</button>
+        <button type="button" data-act="actual" title="Show at 100% size">100%</button>
+        <button type="button" data-act="full" title="Full screen">Full screen</button>
+        <a class="btn" href="diagrams/plant-monitor-complete-system.svg" target="_blank" rel="noopener" title="Open the SVG file by itself">Open SVG</a>
+      </div>
+      <div class="stage" tabindex="0" aria-label="Diagram: drag to pan, plus and minus to zoom">
+        <div class="loading">Loading diagram…</div>
+        <img src="diagrams/plant-monitor-complete-system.svg" alt="Plant Monitor complete system architecture: physical sensors on I2C feed the light and soil capture processes, which send wire v1 messages over a Unix-domain socket to the hub; the hub runs plant analysis and writes append-only storage; the supervisor, started by systemd, monitors and restarts the hub and both captures; an optional read-only Cockpit dashboard and soak and evaluation tools read the files on the Pi." draggable="false">
+      </div>
+      <figcaption class="viewer-hint">Drag to pan · Ctrl/⌘ + scroll or pinch to zoom · double-click to zoom in · press 0 to fit</figcaption>
+    </figure>
+  </div>
+
+  <div class="wrap">
+    <div class="legend" aria-label="Arrow legend">
+      <span><svg width="46" height="10" aria-hidden="true"><line x1="2" y1="5" x2="38" y2="5" stroke="#28516b" stroke-width="3"/><path d="M36,0 L46,5 L36,10 Z" fill="#28516b"/></svg>Solid: sensor data, calls or file writes</span>
+      <span><svg width="46" height="10" aria-hidden="true"><line x1="2" y1="5" x2="38" y2="5" stroke="#7d698c" stroke-width="3" stroke-dasharray="8 6"/><path d="M36,0 L46,5 L36,10 Z" fill="#7d698c"/></svg>Dashed: the supervisor watching and restarting a child</span>
+      <span><svg width="46" height="10" aria-hidden="true"><line x1="2" y1="5" x2="38" y2="5" stroke="#327b85" stroke-width="3" stroke-dasharray="4 6"/><path d="M36,0 L46,5 L36,10 Z" fill="#28516b"/></svg>Dotted: read-only access</span>
+    </div>
+
+    <h3>Reading the diagram from left to right</h3>
+    <p>
+      Data enters on the left at the two sensors, passes through one capture process per sensor
+      and the socket into the hub in the middle, and ends in storage and an advice line on the
+      right. Above them, systemd and the supervisor keep every process running. The dashed box on
+      the far right is optional and separate from the product: the monitor works the same without it.
+    </p>
+
+    <h3>Components</h3>
+    <div class="cards">
+      <div class="card">
+        <h4>Physical sensors <span class="tag core">HARDWARE</span></h4>
+        <div class="src">I²C bus 1 (<code>/dev/i2c-1</code>), 3.3 V, one shared bus</div>
+        <ul>
+          <li><strong>BH1750 light sensor</strong> at address <code>0x23</code>. Measures illuminance; the driver converts it to <strong>millilux</strong> (lux × 1000).</li>
+          <li><strong>Adafruit STEMMA soil sensor</strong> (seesaw) at <code>0x36</code>. Reports raw <strong>capacitance counts</strong> over I²C, not an analog voltage.</li>
+          <li>Both share the bus, which keeps the wiring simple but is a shared failure point: a bus fault can stop both.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>systemd unit <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>deploy/systemd/plant-monitor@.service</code></div>
+        <ul>
+          <li>Starts <code>plant-supervisor</code> at boot and restarts it if it fails.</li>
+          <li>Allows only Unix-domain sockets (<code>RestrictAddressFamilies=AF_UNIX</code>) and blocks all IP traffic (<code>IPAddressDeny=any</code>), so the product cannot use the network.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Supervisor · <code>plant-supervisor</code> <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>src/supervisor/</code>, <code>include/supervisor/supervisor.h</code></div>
+        <ul>
+          <li>Starts the hub and both captures with <code>fork</code>/<code>exec</code> and collects exits with <code>waitpid</code>.</li>
+          <li>Gives each child a heartbeat pipe. A child must send its first heartbeat within <strong>60 s</strong>, then one at least every <strong>30 s</strong>; they normally come every 10 s.</li>
+          <li>A crashed or hung child is restarted with backoff: <strong>1 s, doubling up to 60 s</strong>, reset after 300 s of running well.</li>
+          <li>On a planned stop it stops both captures first, then the hub last, so the hub can save everything it received.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Light and soil capture · <code>plant-capture</code> <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>src/capture_main.c</code>, <code>src/sensors/</code></div>
+        <ul>
+          <li>Two separate processes running the same program, one per sensor, so a crash in one cannot stop the other.</li>
+          <li>Each wakes on a fixed <strong>10 s</strong> tick of the monotonic clock. Light is read every tick; soil every 6th tick (<strong>60 s</strong>).</li>
+          <li>Every attempt, valid or failed, gets a source sequence number and both timestamps, and is sent to the hub. A failed reading keeps its I²C status and failure stage.</li>
+          <li>A failing sensor is retried with backoff (at most 8 sampling intervals) and reported as <code>DEGRADED</code> in its heartbeats. That does not cause a restart.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>IPC socket · wire v1 <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>include/ipc/wire.h</code>, socket <code>data/hub.sock</code></div>
+        <ul>
+          <li>A Unix-domain stream socket (<code>AF_UNIX</code>, <code>SOCK_STREAM</code>). Every message is exactly <strong>48 bytes</strong>: one storage record with its hub sequence number set to 0.</li>
+          <li>The socket carries only readings. Heartbeats travel separately, on the supervisor's pipes (16-byte messages).</li>
+          <li>There is no queue of unsent readings: if the hub is down or the socket is full, capture drops and logs that reading, and carries on.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Hub · <code>plant-hub</code> <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>src/hub/</code>, <code>include/hub/hub.h</code></div>
+        <ul>
+          <li>The <strong>only process that writes</strong> the plant log, so records never interleave.</li>
+          <li>Checks every message against the wire v1 rules, rejects bad ones and closes only that connection, so the other sensor keeps working.</li>
+          <li>Gives each accepted reading the next shared sequence number, appends it to storage, and passes it to the analysis.</li>
+          <li>One <code>pselect</code> event loop: socket activity, a 10 s heartbeat, the advice line every 60 s, and log flushes.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Plant analysis <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>src/analysis/plant_analysis.c</code> (a module inside the hub)</div>
+        <ul>
+          <li>Soil: the median of the last 5 valid readings, a soil state, and a trend (drying or rising).</li>
+          <li>Light: exposure over the last <strong>24 complete hours</strong>, with how much of that time readings cover.</li>
+          <li>A provisional moisture estimate on a 300–1000 count scale, for reading only.</li>
+          <li>Produces one advice code and notes. The estimate is <strong>not a watering decision</strong>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Append-only storage <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>src/storage/</code>, <code>/var/lib/plant-monitor/data/</code></div>
+        <ul>
+          <li>Fixed 48-byte little-endian records, each ending in a CRC-32.</li>
+          <li>Records are batched in memory and written with one <code>fdatasync</code> per batch: at 32 records, or once the oldest is 59 s old.</li>
+          <li>On every hub start, recovery checks the log and cuts a torn end before anything new is written.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Runtime logs and state <span class="tag core">PRODUCT</span></h4>
+        <div class="src"><code>/var/lib/plant-monitor/run/</code></div>
+        <ul>
+          <li><code>supervisor.log</code>, <code>hub.log</code>, <code>light.log</code>, <code>soil.log</code>: one <code>key=value</code> line per event.</li>
+          <li>Every line starts with <code>LIVE</code> or <code>SIMULATED</code>, and every event has a monotonic time.</li>
+          <li>The hub's <code>event=advice</code> lines are where the plant-care advice appears.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Optional Cockpit dashboard <span class="tag opt">OPTIONAL · PR #41</span></h4>
+        <div class="src">Proposed in PR #41 (<code>cockpit-dashboard</code>); <strong>not merged into <code>main</code></strong></div>
+        <ul>
+          <li>A <strong>read-only</strong> page in Cockpit: processes, latest readings with their labels and ages, recovery events and logs. It has no controls.</li>
+          <li>A sandboxed exporter (<code>plant-monitor-view@.service</code>) reads the monitor's files and runs <code>storage-dump</code>; the page reads only the exporter's snapshot.</li>
+          <li>Access needs a login, over HTTPS on port 9090: the home LAN, or optional Tailscale remote access. It is not public.</li>
+          <li>Not part of the product: the monitor runs the same with the dashboard absent, stopped or broken, and with networking disconnected.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Soak and evaluation tools <span class="tag tool">TOOLS</span></h4>
+        <div class="src"><code>src/soak/</code>, <code>tools/eval/</code></div>
+        <ul>
+          <li><code>plant-soak-recorder</code> watches the processes and logs during a long run (read-only).</li>
+          <li><code>plant-soak-report</code> summarises gaps, losses and fault recovery from the recorder, the text logs and storage.</li>
+          <li>Scripts in <code>tools/eval/</code> compute the timing, CPU, memory and storage numbers in <code>EVALUATION.md</code>.</li>
+          <li>Used for testing and evaluation only; they are not always-on parts of the product.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= CORE MODULES ================= -->
+<section id="core">
+  <div class="wrap">
+    <p class="kicker">Diagram 2</p>
+    <h2>As-built core modules</h2>
+    <p class="lead">The C modules inside the product, the structs and functions each one is built around, and how they connect.</p>
+  </div>
+
+  <div class="wide">
+    <figure class="viewer" data-viewer aria-label="Core modules diagram viewer">
+      <div class="viewer-bar">
+        <span class="title">Plant Monitor — As-Built Core Modules</span>
+        <button type="button" class="icon" data-act="out" title="Zoom out" aria-label="Zoom out">−</button>
+        <span class="zoom-readout" aria-live="polite">100%</span>
+        <button type="button" class="icon" data-act="in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" data-act="fit" title="Fit the whole diagram">Fit</button>
+        <button type="button" data-act="actual" title="Show at 100% size">100%</button>
+        <button type="button" data-act="full" title="Full screen">Full screen</button>
+        <a class="btn" href="diagrams/plant-monitor-core-uml-verified.svg" target="_blank" rel="noopener" title="Open the SVG file by itself">Open SVG</a>
+      </div>
+      <div class="stage" tabindex="0" aria-label="Diagram: drag to pan, plus and minus to zoom">
+        <div class="loading">Loading diagram…</div>
+        <img src="diagrams/plant-monitor-core-uml-verified.svg" alt="Plant Monitor as-built core modules: the supervisor monitors and restarts sensor capture and the hub; sensor capture sends samples over IPC wire v1 to the hub; the hub writes to append-only storage and exchanges calls and results with plant analysis; crash recovery runs on storage when the hub opens." draggable="false">
+      </div>
+      <figcaption class="viewer-hint">Drag to pan · Ctrl/⌘ + scroll or pinch to zoom · double-click to zoom in · press 0 to fit</figcaption>
+    </figure>
+  </div>
+
+  <div class="wrap">
+    <div class="legend" aria-label="Arrow legend">
+      <span><svg width="46" height="10" aria-hidden="true"><line x1="2" y1="5" x2="38" y2="5" stroke="#31516d" stroke-width="4"/><path d="M36,0 L46,5 L36,10 Z" fill="#31516d"/></svg>Solid: samples, validated records, calls</span>
+      <span><svg width="46" height="10" aria-hidden="true"><line x1="2" y1="5" x2="38" y2="5" stroke="#75849b" stroke-width="4" stroke-dasharray="10 8"/><path d="M36,0 L46,5 L36,10 Z" fill="#75849b"/></svg>Dashed: the supervisor monitors and restarts processes</span>
+    </div>
+
+    <h3>How the modules fit together</h3>
+    <p>
+      Each box is a module with a public header in <code>include/</code> (its contract) and an
+      implementation in <code>src/</code>. The grey line under each title names the main C types.
+      Two patterns run through all of them: the <strong>policy is pure</strong> (formats, checks
+      and analysis make no system calls, so they are tested with plain values) inside a
+      <strong>thin Linux shell</strong> that owns the descriptors, clocks and signals; and system
+      calls go through <strong>seams</strong> (<code>*_sys.h</code> tables), so tests can make any
+      call fail, get interrupted, or come up short.
+    </p>
+    <p>
+      At run time there are only <strong>three programs</strong>: the supervisor, the capture
+      program (run twice) and the hub. Storage, analysis and crash recovery are not separate
+      processes: they are modules <strong>inside the hub</strong>.
+    </p>
+
+    <h3>Modules</h3>
+    <div class="cards">
+      <div class="card">
+        <h4>Supervisor</h4>
+        <div class="src"><code>supervisor_timing</code> · <code>supervisor_child_spec</code> — <code>src/supervisor/</code></div>
+        <p><code>supervisor.c</code> holds the pure rules (backoff, deadlines, what an exit means); <code>supervisor_linux.c</code> does the <code>fork</code>/<code>exec</code>/<code>waitpid</code> work.</p>
+        <ul>
+          <li>Heartbeat v1: 16 bytes, little-endian, one <code>write</code> per message on pipe descriptor 3. Only a fully valid heartbeat resets a child's hang timer.</li>
+          <li>Deadlines: first heartbeat within 60 s (this covers the hub's recovery scan), then within 30 s of the last one.</li>
+          <li>Restart with backoff from 1 s doubling to 60 s. Children get <code>PR_SET_PDEATHSIG</code>, so none outlives the supervisor.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Sensor capture</h4>
+        <div class="src"><code>capture_config</code> · <code>capture_sample</code> — <code>src/sensors/</code></div>
+        <p><code>capture_run(...)</code> is the loop. It gets its devices, clocks, sleep and output through two tables, <code>capture_env</code> and <code>capture_sink</code>, so the same loop runs on the Pi and in tests with a scripted fake I²C device.</p>
+        <ul>
+          <li>Sleeps to absolute <code>CLOCK_MONOTONIC</code> deadlines, so the schedule does not drift.</li>
+          <li>After each attempt it reads the wall clock, then the monotonic clock; a failed clock read is stored as 0 and flagged, never invented.</li>
+          <li><code>capture_sink.emit_sample(...)</code> hands each sample to the socket sink, which encodes it as wire v1.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>IPC / wire v1</h4>
+        <div class="src"><code>wire_stream</code> · <code>wire_check</code> — <code>src/ipc/wire.c</code></div>
+        <p>One shared module encodes messages for capture and checks them for the hub, so both sides follow the same rules.</p>
+        <ul>
+          <li>A message is accepted only if the magic, version and CRC are right; the type is light or soil; the hub sequence is 0 and the source sequence increases; the flags match the hub's LIVE/SIMULATED mode; and the value is within the sensor's range.</li>
+          <li><code>wire_stream</code> collects 48 bytes per connection before decoding one, because a stream socket does not keep messages apart.</li>
+          <li>A bad message closes only that connection: a byte stream cannot be realigned after one.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Hub</h4>
+        <div class="src"><code>hub</code> · <code>hub_connection</code> — <code>src/hub/</code></div>
+        <ul>
+          <li><code>hub_connection_data(...)</code> handles bytes from one connection; <code>hub_timers(...)</code> runs the heartbeat, advice and flush timers; <code>hub_close(...)</code> drains and saves on shutdown.</li>
+          <li>Up to 8 connections. The first valid message decides a connection's sensor; only one connection may send for each sensor.</li>
+          <li>A non-blocking <code>flock</code> on the data folder stops a second hub, and live and simulated data never share a folder.</li>
+          <li>On a stop signal: stop accepting, drain the sockets for at most 2 s, flush and sync, then exit 0.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Storage (append-only)</h4>
+        <div class="src"><code>storage_log_writer</code> · <code>storage_record</code> — <code>src/storage/</code></div>
+        <p>The record is our own binary format, written field by field so compiler padding cannot change it.</p>
+        <ul>
+          <li>Bytes 0–3 magic <code>PLNT</code>, version, type (light, soil or START), flags (<code>VALID</code>, <code>SIMULATED</code>, <code>CLOCK_UNTRUSTED</code>, <code>TIME_UNAVAILABLE</code>), hub sequence, wall and monotonic times, the value, I²C status, failure stage, errno, source sequence, and a CRC-32 in bytes 44–47.</li>
+          <li><code>storage_log_append(...)</code> buffers; a full batch of 32 records, the 59 s timer or shutdown writes and <code>fdatasync</code>s it.</li>
+          <li>Only records covered by a successful <code>fdatasync</code> are claimed to survive a crash or power loss.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Plant analysis</h4>
+        <div class="src"><code>plant_analysis_config</code> · <code>plant_analysis_result</code> — <code>src/analysis/</code></div>
+        <p>Pure integer code: no clock, file or heap calls, so every rule is tested with hand-made input.</p>
+        <ul>
+          <li>Soil median of the last 5 valid readings (no older than 10 minutes, at least 3 of them), a soil state and a trend from a change of at least 75 counts over 1 hour to 80 minutes.</li>
+          <li>Light exposure in millilux-hours over the last 24 complete hours, on the monotonic clock, with coverage. Below 80% coverage the light verdict is "insufficient data".</li>
+          <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The 300 and 1000 ends are based on our sensor's readings in air and freshly watered soil and on published readings from the same sensor. Completely dry soil has not been measured, so the percentage is <strong>approximate</strong>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>Crash recovery</h4>
+        <div class="src"><code>storage/recovery.h</code> — runs when the hub opens</div>
+        <ul>
+          <li>Scans the log one 48-byte record at a time, checking magic, version, CRC and sequence order.</li>
+          <li>Keeps every valid record; skips and counts a damaged record in the middle; cuts a torn end with <code>ftruncate</code>; then syncs.</li>
+          <li><strong>Refuses</strong>, and changes nothing, when damage cannot come from a torn write, such as a torn end longer than one batch (1,583 bytes) or a record that passes its CRC but cannot be ours.</li>
+          <li>Then the hub writes a START record, so the analysis and reports treat the time before it as a possible gap.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= JOURNEY ================= -->
+<section id="journey">
+  <div class="wrap">
+    <p class="kicker">How the program works</p>
+    <h2>A reading's journey</h2>
+    <p class="lead">Follow one light reading from the sensor to durable storage and the advice line.</p>
+    <ol class="steps">
+      <li><strong>Wake on schedule.</strong> The light capture process sleeps until its next absolute 10-second tick on the monotonic clock, then logs a heartbeat line and sends a heartbeat on its pipe to the supervisor.</li>
+      <li><strong>Measure.</strong> It asks the BH1750 for a one-time measurement over I²C bus 1 and converts the result to millilux. Right after the attempt, valid or not, it reads the wall clock and then the monotonic clock.</li>
+      <li><strong>Encode.</strong> The sample becomes a 48-byte wire v1 message: hub sequence 0, the source sequence number, both timestamps, the value, and the I²C status and failure stage if it failed. A CRC-32 protects it.</li>
+      <li><strong>Send.</strong> The message goes to the hub over the Unix-domain socket <code>hub.sock</code>. If the hub is gone or the socket is full, the reading is dropped and logged with its source sequence number; capture never retries a partly sent reading, so reconnecting cannot create duplicates.</li>
+      <li><strong>Check.</strong> The hub collects the 48 bytes and checks every wire v1 rule. A bad message is logged, counted and never stored, and only that connection is closed.</li>
+      <li><strong>Number and buffer.</strong> An accepted reading gets the next hub-wide sequence number and is appended to the log writer's batch in memory. It is also handed to the analysis.</li>
+      <li><strong>Make it durable.</strong> When the batch reaches 32 records, or its oldest record is 59 seconds old, the hub writes the batch and calls <code>fdatasync</code>. Only now is the reading <em>stored</em>, and the hub logs the stored sequence range.</li>
+      <li><strong>Advise.</strong> Every 60 seconds, with a heartbeat, the hub logs one <code>advice</code> line: 24-hour light exposure and coverage, the smoothed soil value, the trend, the provisional moisture estimate, and one advice code.</li>
+    </ol>
+
+    <h3>The advice codes you will see</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Code</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td><code>NO_DATA</code></td><td>Neither sensor has usable data yet, for example right after the hub starts.</td></tr>
+          <tr><td><code>COLLECTING</code></td><td>Both sensors work, but readings cover less than 80% of a full 24 hours (about 19 to 20 hours after the hub starts).</td></tr>
+          <tr><td><code>UNCALIBRATED</code></td><td>Enough data, but no plant light target or dry-soil threshold has been set. The line's <code>uncalibrated=</code> field names what is missing.</td></tr>
+          <tr><td><code>SOIL_ONLY</code> / <code>LIGHT_ONLY</code></td><td>One sensor is stale or failing, so only the other sensor's advice goes out.</td></tr>
+          <tr><td><code>CHECK_SOIL_PROBE</code></td><td>Soil is near the reading in air (322 + 30 raw counts or less): the probe is out of the soil, or the soil is very dry.</td></tr>
+          <tr><td><code>LOW_LIGHT_SOIL_MOIST</code></td><td>Low light with soil at the moist reference: more water is unlikely to help. Needs a light target to be set.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note sky">
+      <p><strong>How the moisture percentage works.</strong> The soil sensor reports raw capacitance counts, not a percentage.
+      To turn them into an approximate moisture percentage, we used reference readings: our own sensor read about 322 counts
+      in air and about 850 in freshly watered soil, and we compared these with readings published by other people using the
+      same Adafruit STEMMA soil sensor. From those references we set a scale from 300 counts (0%) to 1000 counts (100%),
+      and the soil condition categories: very dry (under 400), needs water (400–599), getting dry (600–749), healthy and damp
+      (750–849), moist (850–949) and very wet (950 and up).</p>
+      <p>We have not measured completely dry soil ourselves yet, so the percentage is a useful approximation, not an exact
+      measurement. The percentage and its category are shown for reading only, and they do not change the advice code: the
+      "needs water" category describes the soil and is not a watering instruction.</p>
+      <p>Automatic watering advice still needs its own dry-soil threshold, and the light advice needs a light target for the
+      plant. Neither has been set yet, so the device gives no "needs water" instruction. The analysis starts empty whenever
+      the hub starts, so a restart or reboot begins at <code>COLLECTING</code> again.</p>
+      <p><strong>Planned next (not built yet):</strong> we plan to use <strong>500 raw counts</strong> as the watering
+      threshold. A smoothed soil reading of 500 or less would then mean the plant needs water. The categories would change to
+      match: very dry under 400, needs water 400–500, and getting dry 501–749. The probe check stays first: a reading near the
+      sensor's value in air (352 counts or less) still gives <code>CHECK_SOIL_PROBE</code> instead of watering advice, because
+      the probe may be out of the soil.</p>
+    </div>
+
+    <h3>Every output is labeled</h3>
+    <p>
+      Every log line and every stored record is <code>LIVE</code> or <code>SIMULATED</code>, and the two are never
+      stored in the same file. The tests use scripted, simulated data, and <code>./build/plant-monitor --simulate</code>
+      runs a demo of the analysis on built-in readings with every line labeled <code>SIMULATED</code>.
+    </p>
+  </div>
+</section>
+
+<!-- ================= FAILURES ================= -->
+<section id="failures">
+  <div class="wrap">
+    <p class="kicker">Design for failure</p>
+    <h2>What happens when something breaks</h2>
+    <p class="lead">Each part fails on its own, is detected, and leaves evidence in the logs instead of a silent stop.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Failure</th><th>Detected by</th><th>Response</th></tr></thead>
+        <tbody>
+          <tr><td>A sensor fails, is unplugged, or its reading is rejected</td><td>Failed I²C transfer or driver check</td><td>That capture reports <code>DEGRADED</code>, retries with backoff and sends the failed reading as invalid. The other sensor keeps working, and the advice falls back to <code>SOIL_ONLY</code> or <code>LIGHT_ONLY</code>.</td></tr>
+          <tr><td>A capture process crashes or is killed</td><td>Child exit status (<code>waitpid</code>)</td><td>The supervisor restarts it with backoff; the healthy processes keep running.</td></tr>
+          <tr><td>A process hangs</td><td>No valid heartbeat for 30 s</td><td>The supervisor sends SIGTERM, then SIGKILL, and restarts it.</td></tr>
+          <tr><td>The hub is down or its socket is full</td><td>Failed connect or send in capture</td><td>Capture drops and logs that reading with its source sequence number, keeps capturing and tries again at the next reading.</td></tr>
+          <tr><td>The hub crashes or is killed</td><td>Exit status, or missed heartbeats</td><td>Restarted; recovery checks the log, then a START record marks a possible gap. Its unsaved batch (up to about 59 s) is lost, as designed.</td></tr>
+          <tr><td>A write is torn by a crash or power loss</td><td>Recovery scan at hub start</td><td>The damaged end is cut and every valid record before it is kept.</td></tr>
+          <tr><td>A storage write or <code>fdatasync</code> fails</td><td>Log writer error</td><td>The hub logs the sequence range that may not be saved and exits with an error; recovery runs before the log is used again.</td></tr>
+          <tr><td>An invalid message, or a second sender for one sensor</td><td>Hub message and connection checks</td><td>Only that connection is closed; the reason is logged and counted.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Lost readings are reported in three separate classes and never added together: <strong>detected gaps</strong>
+      (a skipped source sequence number), <strong>possible gaps</strong> (a restart, a START record, or a reconnect the
+      logs cannot explain), and <strong>unknown losses</strong> (readings that may exist but cannot be checked). The
+      system never invents readings to fill a gap.
+    </p>
+  </div>
+</section>
+
+<!-- ================= RESULTS ================= -->
+<section id="results">
+  <div class="wrap">
+    <p class="kicker">Evidence</p>
+    <h2>Results and limits</h2>
+    <p class="lead">
+      From <code>EVALUATION.md</code>: Raspberry Pi 3 B+ on the team's custom kernel, both live sensors, tag
+      <code>v0.1.0</code>. The provisional moisture estimate was added after these runs.
+    </p>
+    <div class="cards">
+      <div class="card">
+        <h4>50-hour soak</h4>
+        <p>The installed service ran about 50 hours without a reboot. In the official 48-hour window no process restarted, and every reading the hub accepted was stored: 0 rejected, 0 dropped, 0 bad records, 0 sequence breaks, no duplicates.</p>
+      </div>
+      <div class="card">
+        <h4>Fault injection</h4>
+        <p>After <code>kill -9</code> of a capture, the hub or the supervisor, the process was restarted and the hub recovered its log. A stopped (<code>kill -STOP</code>) capture or hub was found hung after about 25 to 27 s and restarted. A reboot stopped the service in order and it came back on its own; turning Wi-Fi off for 5 minutes changed nothing.</p>
+      </div>
+      <div class="card">
+        <h4>Under load</h4>
+        <p>With all four cores busy for 30 minutes, no readings were lost and there were no gaps, but the slowest wake-ups grew from 0.25 ms to about 2.5 ms. That run used a hand-started supervisor, not the service.</p>
+      </div>
+      <div class="card">
+        <h4>Small footprint</h4>
+        <p>Over the 48-hour soak each process used under 0.01% CPU and about 1.5 MB of resident memory.</p>
+      </div>
+    </div>
+    <div class="note">
+      Two Pi-test criteria were met only after both partners changed them on 2026-12-04: after <code>kill -9</code> of the
+      supervisor, systemd killed the hub instead of letting it exit cleanly, and a stopped hub lost 6 readings with only
+      1 logged as dropped (<code>EVALUATION.md</code>, section 4).
+    </div>
+
+    <h3>Known limits</h3>
+    <ul>
+      <li><strong>Not calibrated:</strong> no light target and no measured dry point, so no watering instruction.</li>
+      <li><strong>Not built:</strong> storage-file rotation, the 32 MiB cap and 30-day deletion. The single storage file grows by about 0.46 MiB a day.</li>
+      <li><strong>Not tested:</strong> an unplugged sensor on the Pi, a real power loss, and running for weeks.</li>
+      <li><strong>Custom kernel:</strong> every Pi result ran on <code>6.18.50-plantmonitor-va48</code>; the service has not been tested on a stock kernel.</li>
+      <li><strong>Optional dashboard:</strong> proposed in PR #41 and not on <code>main</code>.</li>
+    </ul>
+
+    <h3>See it on the Pi</h3>
+    <pre><code>systemctl status plant-monitor@$USER.service
+tail -n 20 /var/lib/plant-monitor/run/supervisor.log
+grep 'event=advice' /var/lib/plant-monitor/run/hub.log | tail -n 1
+~/plant-monitor/build/storage-dump /var/lib/plant-monitor/data/plant-0000000000000001.log | tail -n 1</code></pre>
+    <p><code>storage-dump</code> only reads the file; its last line is the summary (<code>result=PASS</code> with <code>bad=0</code>). For a complete check, run it after stopping the service.</p>
+
+    <h3>Read more in the repository</h3>
+    <ul>
+      <li><a href="https://github.com/DarkEchoo/plant-monitor#readme">README</a>: hardware, setup, running and shutting down safely</li>
+      <li><a href="https://github.com/DarkEchoo/plant-monitor/blob/main/docs/design.md">docs/design.md</a>: the final design, message formats and failure modes</li>
+      <li><a href="https://github.com/DarkEchoo/plant-monitor/blob/main/docs/codebase.md">docs/codebase.md</a>: the code, module by module</li>
+      <li><a href="https://github.com/DarkEchoo/plant-monitor/blob/main/EVALUATION.md">EVALUATION.md</a>: every measured number and its evidence file</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    Plant Monitor · CS-370 term project by Jesse and Michael. The product runs fully offline; this page is documentation only.
+    Diagrams: <code>docs/diagrams/</code>.
+  </div>
+</footer>
+
+<script>
+/* Diagram viewer: pan and zoom one <img> inside .stage.
+ * The image is resized with width/height (not a CSS scale) so the SVG is
+ * re-drawn sharply at every zoom level. No libraries, no network. */
+(function () {
+  "use strict";
+
+  var ZOOM_STEP = 1.25;
+  var MAX_SCALE = 6;      /* times the SVG's own size */
+
+  /* setupViewer: wires the toolbar, mouse, touch and keyboard for one viewer. */
+  function setupViewer(root) {
+    var stage = root.querySelector(".stage");
+    var img = stage.querySelector("img");
+    var readout = root.querySelector(".zoom-readout");
+    var loading = stage.querySelector(".loading");
+    var nw = 0, nh = 0;          /* the SVG's own size in CSS pixels */
+    var scale = 1, x = 0, y = 0; /* current view */
+    var fitScale = 1;
+    var pointers = new Map();
+    var pinch = null;
+    var drag = null;
+
+    /* minScale: the smallest zoom, half of "fit". */
+    function minScale() { return Math.min(fitScale * 0.5, 1); }
+
+    /* clampPan: keeps at least part of the diagram on screen. */
+    function clampPan() {
+      var w = nw * scale, h = nh * scale;
+      var sw = stage.clientWidth, sh = stage.clientHeight;
+      var keep = 120;
+      if (w <= sw) { x = Math.min(Math.max(x, 0), sw - w); }
+      else { x = Math.min(Math.max(x, sw - w - keep), keep); }
+      if (h <= sh) { y = Math.min(Math.max(y, 0), sh - h); }
+      else { y = Math.min(Math.max(y, sh - h - keep), keep); }
+    }
+
+    /* render: applies the current view to the image. */
+    function render() {
+      clampPan();
+      img.style.width = (nw * scale) + "px";
+      img.style.height = (nh * scale) + "px";
+      img.style.transform = "translate(" + x + "px," + y + "px)";
+      readout.textContent = Math.round(scale * 100) + "%";
+    }
+
+    /* zoomAt: zooms by a factor, keeping the point (px, py) of the stage still. */
+    function zoomAt(factor, px, py) {
+      var next = Math.min(Math.max(scale * factor, minScale()), MAX_SCALE);
+      if (next === scale) { return; }
+      x = px - (px - x) * (next / scale);
+      y = py - (py - y) * (next / scale);
+      scale = next;
+      render();
+    }
+
+    /* zoomCenter: zooms about the middle of the stage. */
+    function zoomCenter(factor) { zoomAt(factor, stage.clientWidth / 2, stage.clientHeight / 2); }
+
+    /* fit: shows the whole diagram, centred. */
+    function fit() {
+      var sw = stage.clientWidth, sh = stage.clientHeight;
+      fitScale = Math.min(sw / nw, sh / nh) * 0.98;
+      scale = fitScale;
+      x = (sw - nw * scale) / 2;
+      y = (sh - nh * scale) / 2;
+      render();
+    }
+
+    /* actualSize: 100%, centred on the current middle of the view. */
+    function actualSize() { zoomCenter(1 / scale); }
+
+    /* isFull: whether this viewer is in full screen or the expanded fallback. */
+    function isFull() { return document.fullscreenElement === root || root.classList.contains("expanded"); }
+
+    /* toggleFull: full screen where supported, otherwise a fixed overlay. */
+    function toggleFull() {
+      if (document.fullscreenElement === root) { document.exitFullscreen(); return; }
+      if (root.classList.contains("expanded")) { root.classList.remove("expanded"); document.body.style.overflow = ""; setTimeout(fit, 30); return; }
+      if (root.requestFullscreen) {
+        root.requestFullscreen().catch(function () { expand(); });
+      } else { expand(); }
+    }
+
+    /* expand: the fallback for browsers without the Fullscreen API. */
+    function expand() { root.classList.add("expanded"); document.body.style.overflow = "hidden"; setTimeout(fit, 30); }
+
+    /* stagePoint: an event's position relative to the stage. */
+    function stagePoint(e) {
+      var r = stage.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+
+    root.querySelectorAll("[data-act]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var act = btn.getAttribute("data-act");
+        if (act === "in") { zoomCenter(ZOOM_STEP); }
+        else if (act === "out") { zoomCenter(1 / ZOOM_STEP); }
+        else if (act === "fit") { fit(); }
+        else if (act === "actual") { actualSize(); }
+        else if (act === "full") { toggleFull(); }
+      });
+    });
+
+    /* Ctrl/Cmd + wheel (and trackpad pinch, which sends ctrl+wheel) zooms;
+     * a plain wheel keeps scrolling the page, except in full screen. */
+    stage.addEventListener("wheel", function (e) {
+      if (!(e.ctrlKey || e.metaKey) && !isFull()) { return; }
+      e.preventDefault();
+      var p = stagePoint(e);
+      if (e.ctrlKey || e.metaKey) {
+        zoomAt(Math.exp(-e.deltaY * 0.0025), p.x, p.y);
+      } else {
+        x -= e.deltaX; y -= e.deltaY; render();
+      }
+    }, { passive: false });
+
+    stage.addEventListener("dblclick", function (e) {
+      var p = stagePoint(e);
+      zoomAt(e.shiftKey ? 1 / 2 : 2, p.x, p.y);
+    });
+
+    stage.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0 && e.pointerType === "mouse") { return; }
+      stage.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, stagePoint(e));
+      if (pointers.size === 1) {
+        drag = { px: e.clientX, py: e.clientY, x: x, y: y };
+        stage.classList.add("dragging");
+      } else if (pointers.size === 2) {
+        var pts = Array.from(pointers.values());
+        pinch = { d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1 };
+        drag = null;
+      }
+    });
+
+    stage.addEventListener("pointermove", function (e) {
+      if (!pointers.has(e.pointerId)) { return; }
+      pointers.set(e.pointerId, stagePoint(e));
+      if (pinch && pointers.size === 2) {
+        var pts = Array.from(pointers.values());
+        var d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        zoomAt(d / pinch.d, (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
+        pinch.d = d;
+      } else if (drag) {
+        x = drag.x + (e.clientX - drag.px);
+        y = drag.y + (e.clientY - drag.py);
+        render();
+      }
+    });
+
+    /* endPointer: finishes a drag or pinch. */
+    function endPointer(e) {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) { pinch = null; }
+      if (pointers.size === 0) { drag = null; stage.classList.remove("dragging"); }
+    }
+    stage.addEventListener("pointerup", endPointer);
+    stage.addEventListener("pointercancel", endPointer);
+
+    stage.addEventListener("keydown", function (e) {
+      var step = 80;
+      var handled = true;
+      switch (e.key) {
+        case "+": case "=": zoomCenter(ZOOM_STEP); break;
+        case "-": case "_": zoomCenter(1 / ZOOM_STEP); break;
+        case "0": fit(); break;
+        case "1": actualSize(); break;
+        case "ArrowLeft": x += step; render(); break;
+        case "ArrowRight": x -= step; render(); break;
+        case "ArrowUp": y += step; render(); break;
+        case "ArrowDown": y -= step; render(); break;
+        case "f": case "F": toggleFull(); break;
+        case "Escape":
+          if (root.classList.contains("expanded")) { toggleFull(); } else { handled = false; }
+          break;
+        default: handled = false;
+      }
+      if (handled) { e.preventDefault(); }
+    });
+
+    /* Refit when the viewer changes size (window resize, full screen). */
+    var lastW = 0, lastH = 0;
+    new ResizeObserver(function () {
+      if (!nw) { return; }
+      var sw = stage.clientWidth, sh = stage.clientHeight;
+      if (sw === lastW && sh === lastH) { return; }
+      var wasFit = Math.abs(scale - fitScale) < 1e-6;
+      lastW = sw; lastH = sh;
+      fitScale = Math.min(sw / nw, sh / nh) * 0.98;
+      if (wasFit) { fit(); } else { render(); }
+    }).observe(stage);
+
+    document.addEventListener("fullscreenchange", function () { setTimeout(fit, 30); });
+
+    /* start: reads the SVG's own size once it has loaded. */
+    function start() {
+      nw = img.naturalWidth || parseFloat(img.getAttribute("width")) || 1600;
+      nh = img.naturalHeight || parseFloat(img.getAttribute("height")) || 1000;
+      if (loading) { loading.remove(); }
+      lastW = stage.clientWidth; lastH = stage.clientHeight;
+      fit();
+    }
+    if (img.complete && img.naturalWidth) { start(); }
+    else {
+      img.addEventListener("load", start);
+      img.addEventListener("error", function () {
+        if (loading) { loading.textContent = "The diagram could not be loaded."; }
+      });
+    }
+  }
+
+  document.querySelectorAll("[data-viewer]").forEach(setupViewer);
+
+  /* Highlight the section being read in the top navigation. */
+  var links = Array.prototype.slice.call(document.querySelectorAll(".nav li a"));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute("href")); });
+  var spy = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) { return; }
+      links.forEach(function (a) { a.classList.toggle("active", a.getAttribute("href") === "#" + en.target.id); });
+    });
+  }, { rootMargin: "-45% 0px -50% 0px" });
+  sections.forEach(function (s) { if (s) { spy.observe(s); } });
+})();
+</script>
+</body>
+</html>
