@@ -135,12 +135,20 @@ until the sensor is calibrated is **superseded** by PR #44 (merged
 team-chosen ends (300 raw counts = 0%, 1000 = 100%) that are not a
 calibration (`docs/design.md`, "Moisture estimate").
 
-**This page does not show the estimate yet.** Showing it is planned for a
-follow-up PR (Jesse's decision, 2026-12-09 UTC; on #41, Michael asked for it
-"either here or in a follow-up PR"). The current page passes over those fields
-safely. It shows the raw counts, the hub's soil interpretation and
-"Calibration needed", which stays true: no measured dry and wet references
-exist.
+**Soil band (this is the follow-up PR that was planned on #41).**
+- **What the page shows.**
+  - The page shows the hub's own `soil_moisture_band` (`VERY_DRY`, `NEEDS_WATER`, `GETTING_DRY`, `HEALTHY_DAMP`, `MOIST`, `VERY_WET`) beside the hub's raw median.
+  - The band is always labelled "provisional reference band, not a calibration of this soil". `soil_moisture_refs=measured` would describe only the percentage's ends, not the band limits, so it does not change this label.
+  - The band appears in the soil row (with a valid soil reading) and in the hub-analysis notes, so it still shows when the latest soil capture failed.
+  - The band names are the hub's own. `NEEDS_WATER` and `HEALTHY_DAMP` sound like advice and a health verdict, but they are neither; they are flagged for Michael in the evidence review.
+  - It carries the advice line's data label and freshness, so a SIMULATED, STALE or earlier-boot band is marked as such.
+- **What the page never does.**
+  - It never chooses a band from counts.
+  - It does not show `soil_moisture_estimate_pct`: the goal is a text label, not a percentage.
+  - A name outside that list is shown as unreadable, and a hub that writes no band (the Pi's `v0.1.0`) shows "not reported by this hub version".
+- **The band is not a watering instruction.** Only the hub's `WATER` advice code is.
+- **The bands are not externally validated.** `docs/reviews/M5-soil-band-external-evidence.md` checked published measurements of this sensor. They support a probe-in-air reading (about 320–360) and a high end near the sensor's limit (an arithmetic bound of 1023 in current firmware source; about 1015 measured on older or unknown firmware), but none of the interior band edges.
+- **The Pi still shows "Calibration needed" and no band** until main's hub is deployed in a separate step. Its `v0.1.0` hub writes no band fields.
 
 `soil_relative_moisture_pct` stays reserved for a measured calibration, and
 #44 deliberately does not write it. The page never computes a percentage. It shows
@@ -403,7 +411,7 @@ done stays **pending** and blocks the merge.
   - the recovery timeline, 21,127 stored records with 0 bad records, and recent logs.
   
   He did not verify the certificate fingerprint or check the browser console;
-- the page's soil help text still says there is "no moisture percentage". That matches the Pi's `v0.1.0` hub, but not `main`'s, which writes the provisional estimate (#44). The page is kept identical to the Pi-tested `5b56de5`, and the follow-up PR that displays the estimate replaces this text;
+- the page's soil help text on the Pi (`5b56de5`) still says there is "no moisture percentage". That matches the Pi's `v0.1.0` hub. The follow-up that shows the hub's soil band (branch `soil-band-display`) replaces this text in the repository; the Pi's page is unchanged until a separate deployment step;
 - Tailscale connectivity works as intended, as Jesse reported it. That is not verification of the tailnet's owner or access policy, or proof that other devices are denied; both are still pending.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.

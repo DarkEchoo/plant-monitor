@@ -10,7 +10,7 @@
 import {
     labelBadge, bootRelation, readingFreshness, storageStage, sameReading,
     formatReading, failedText, soilInterpretation, lightTotal, adviceFreshness,
-    lightBand, relativeMoisture, formatAge, formatBytes, snapshotFreshness, processRows,
+    lightBand, relativeMoisture, soilBand, formatAge, formatBytes, snapshotFreshness, processRows,
     exporterStatus, unitActiveState,
     displayedFreshness, formatWallNs, observeSeq, ageNs,
     filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
@@ -212,10 +212,12 @@ function valueText(s, hub, sensor, sample, advice) {
         return band ? `${v} · ${band}` : v;
     }
     if (sensor === "soil" && sample.valid) {
+        const sb = soilBand(advice);
         const rm = relativeMoisture(advice);
-        // a hub percentage comes from the advice line, not this sample:
-        // it carries the advice's own data label and freshness
-        return `${v} · relative moisture %: ${rm.text}${rm.fromHub ? ` [${adviceWhen(s, hub, advice)}]` : ""}`;
+        // the band and any hub percentage come from the advice line, not
+        // this sample: they carry the advice's own data label and freshness
+        const when = sb.fromHub || rm.fromHub ? ` [${adviceWhen(s, hub, advice)}]` : "";
+        return `${v} · hub soil band: ${sb.text} · relative moisture %: ${rm.text}${when}`;
     }
     return v;
 }
@@ -259,14 +261,20 @@ function renderReadings(s) {
     if (!anyCurrent)
         notes.push(el("p", "pm-error", "None of these readings is current: they are the last ones recorded in the logs (or there are none), not live measurements."));
     notes.push(el("p", "pm-note", "Light: lux from the BH1750 datasheet's typical factor (raw count ÷ 1.2), not checked against a reference meter (about ±20%). The band (very dim < 10 lx ≤ dim < 100 ≤ moderate < 1,000 ≤ bright < 10,000 ≤ very bright) describes illumination only, not whether this plant gets enough light; near a band edge the ±20% means either band."));
-    notes.push(el("p", "pm-note", "Soil: raw capacitance counts. A relative moisture % appears only when the hub's analysis provides it from measured dry and wet references; it is not volumetric water content. Until then: Calibration needed."));
+    notes.push(el("p", "pm-note", "Soil: raw capacitance counts. The hub soil band is a descriptive label that the hub's analysis chooses from its median of recent readings, shown beside that median. Its band limits are provisional reference bands chosen by the team. They are not a calibration of this soil, and a band alone is not proof that the plant needs water: only the hub's advice code (WATER) is a watering instruction. A relative moisture % appears only when the hub provides one from measured dry and wet references; it is not volumetric water content. Until then: Calibration needed."));
     if (advice) {
         const when = adviceWhen(s, hub, advice);
         const total = lightTotal(advice);
         if (total) notes.push(el("p", "pm-note", `Light, hub analysis (${when}): ${total}.`));
         soilInterpretation(advice).forEach((line, i) =>
             notes.push(el("p", "pm-note", `${i === 0 ? `Soil, hub analysis (${when}): ` : ""}${line}`)));
-        notes.push(el("p", "pm-note", "No dry point has been measured, so there is no dry threshold, no watering trigger and no moisture percentage."));
+        // also here, so the band shows even when no valid soil sample does
+        notes.push(el("p", "pm-note", `Soil band, hub analysis (${when}): ${soilBand(advice).text}`));
+        // the Pi's v0.1.0 hub writes no band and has no dry threshold;
+        // main's hub (#44, #49) writes both
+        notes.push(el("p", "pm-note", advice.soil_moisture_band != null && advice.soil_moisture_band !== ""
+            ? "No dry soil point has been measured. The hub's dry threshold and its soil bands are team choices, not a calibration, so the hub lists the threshold as uncalibrated."
+            : "This hub version reports no soil band. No dry point has been measured, so there is no dry threshold, no watering trigger and no moisture percentage."));
         notes.push(el("p", "pm-note", `Latest advice (${when}): ${advice.advice || "—"}${advice.uncalibrated ? " · uncalibrated: " + advice.uncalibrated : ""}`));
     } else {
         notes.push(el("p", "pm-note", "No advice line yet, so no soil interpretation."));
