@@ -260,6 +260,10 @@
       them, watches their heartbeats and restarts any that crash or hang, and systemd starts the
       supervisor at boot.
     </p>
+    <p>
+      This website is our public documentation and shows no live data. The live readings are on the Pi, in the
+      optional <a href="#system">Cockpit dashboard</a>, which needs a login.
+    </p>
     <div class="quick">
       <a href="#system"><strong>Complete system diagram →</strong><span>Everything on the Pi: sensors, processes, files, and the optional dashboard and tools.</span></a>
       <a href="#core"><strong>Core modules diagram →</strong><span>The C modules inside the product, their main types and functions.</span></a>
@@ -381,8 +385,9 @@
         <ul>
           <li>Soil: the median of the last 5 valid readings, a soil state, and a trend (drying or rising).</li>
           <li>Light: exposure over the last <strong>24 complete hours</strong>, with how much of that time readings cover.</li>
-          <li>A provisional moisture estimate on a 300–1000 count scale, for reading only.</li>
-          <li>Produces one advice code and notes. The estimate is <strong>not a watering decision</strong>.</li>
+          <li>Watering advice: a smoothed soil reading of <strong>500 raw counts or less</strong> gives <code>WATER</code>, unless it reads like air (the probe may be out of the soil).</li>
+          <li>An approximate moisture percentage on a 300–1000 count scale, for reading only.</li>
+          <li>Produces one advice code and notes. The percentage itself is <strong>not a watering decision</strong>.</li>
         </ul>
       </div>
       <div class="card">
@@ -404,12 +409,13 @@
         </ul>
       </div>
       <div class="card">
-        <h4>Optional Cockpit dashboard <span class="tag opt">OPTIONAL · PR #41</span></h4>
-        <div class="src">Proposed in PR #41 (<code>cockpit-dashboard</code>); <strong>not merged into <code>main</code></strong></div>
+        <h4>Optional Cockpit dashboard <span class="tag opt">OPTIONAL</span></h4>
+        <div class="src"><code>deploy/cockpit/</code>, <code>interface/</code> (built and merged, PR #41)</div>
         <ul>
-          <li>A <strong>read-only</strong> page in Cockpit: processes, latest readings with their labels and ages, recovery events and logs. It has no controls.</li>
-          <li>A sandboxed exporter (<code>plant-monitor-view@.service</code>) reads the monitor's files and runs <code>storage-dump</code>; the page reads only the exporter's snapshot.</li>
-          <li>Access needs a login, over HTTPS on port 9090: the home LAN, or optional Tailscale remote access. It is not public.</li>
+          <li>A <strong>read-only</strong> page in Cockpit with the live state of the monitor: processes, the latest readings with their labels and ages, the latest advice code, recovery events and logs. It has no controls.</li>
+          <li>A sandboxed exporter (<code>plant-monitor-view@.service</code>) reads the monitor's files every 5 s and runs <code>storage-dump</code> every 5 minutes; the page reads only the exporter's snapshot.</li>
+          <li>Access needs a login, over HTTPS on port 9090: the home LAN, or optional Tailscale remote access. Only the read-only viewer account can log in. It is not public.</li>
+          <li>It does not show the moisture percentage yet.</li>
           <li>Not part of the product: the monitor runs the same with the dashboard absent, stopped or broken, and with networking disconnected.</li>
         </ul>
       </div>
@@ -536,6 +542,7 @@
         <ul>
           <li>Soil median of the last 5 valid readings (no older than 10 minutes, at least 3 of them), a soil state and a trend from a change of at least 75 counts over 1 hour to 80 minutes.</li>
           <li>Light exposure in millilux-hours over the last 24 complete hours, on the monotonic clock, with coverage. Below 80% coverage the light verdict is "insufficient data".</li>
+          <li>A soil median at or below the dry-soil threshold, <strong>500 raw counts</strong>, is <code>DRY</code> and gives <code>WATER</code> advice. The probe check comes first: 352 counts or less is <code>NEAR_AIR</code> and gives <code>CHECK_SOIL_PROBE</code>.</li>
           <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The 300 and 1000 ends are based on our sensor's readings in air and freshly watered soil and on published readings from the same sensor. Completely dry soil has not been measured, so the percentage is <strong>approximate</strong>.</li>
         </ul>
       </div>
@@ -567,7 +574,7 @@
       <li><strong>Check.</strong> The hub collects the 48 bytes and checks every wire v1 rule. A bad message is logged, counted and never stored, and only that connection is closed.</li>
       <li><strong>Number and buffer.</strong> An accepted reading gets the next hub-wide sequence number and is appended to the log writer's batch in memory. It is also handed to the analysis.</li>
       <li><strong>Make it durable.</strong> When the batch reaches 32 records, or its oldest record is 59 seconds old, the hub writes the batch and calls <code>fdatasync</code>. Only now is the reading <em>stored</em>, and the hub logs the stored sequence range.</li>
-      <li><strong>Advise.</strong> Every 60 seconds, with a heartbeat, the hub logs one <code>advice</code> line: 24-hour light exposure and coverage, the smoothed soil value, the trend, the provisional moisture estimate, and one advice code.</li>
+      <li><strong>Advise.</strong> Every 60 seconds, with a heartbeat, the hub logs one <code>advice</code> line: 24-hour light exposure and coverage, the smoothed soil value, the trend, the approximate moisture estimate, and one advice code.</li>
     </ol>
 
     <h3>The advice codes you will see</h3>
@@ -577,8 +584,9 @@
         <tbody>
           <tr><td><code>NO_DATA</code></td><td>Neither sensor has usable data yet, for example right after the hub starts.</td></tr>
           <tr><td><code>COLLECTING</code></td><td>Both sensors work, but readings cover less than 80% of a full 24 hours (about 19 to 20 hours after the hub starts).</td></tr>
-          <tr><td><code>UNCALIBRATED</code></td><td>Enough data, but no plant light target or dry-soil threshold has been set. The line's <code>uncalibrated=</code> field names what is missing.</td></tr>
-          <tr><td><code>SOIL_ONLY</code> / <code>LIGHT_ONLY</code></td><td>One sensor is stale or failing, so only the other sensor's advice goes out.</td></tr>
+          <tr><td><code>WATER</code></td><td>The smoothed soil reading is 500 raw counts or less (and above 352): the soil is dry, so water the plant.</td></tr>
+          <tr><td><code>UNCALIBRATED</code></td><td>Enough light data and no watering needed, but no plant light target has been set, so light is reported but not judged. The line's <code>uncalibrated=</code> field lists <code>light_target</code>, and <code>soil_dry_threshold</code> because 500 is our choice, not a measured dry point.</td></tr>
+          <tr><td><code>SOIL_ONLY</code> / <code>LIGHT_ONLY</code></td><td>One sensor is stale or failing, so only the other sensor's advice goes out. Dry soil still gives <code>WATER</code>.</td></tr>
           <tr><td><code>CHECK_SOIL_PROBE</code></td><td>Soil is near the reading in air (322 + 30 raw counts or less): the probe is out of the soil, or the soil is very dry.</td></tr>
           <tr><td><code>LOW_LIGHT_SOIL_MOIST</code></td><td>Low light with soil at the moist reference: more water is unlikely to help. Needs a light target to be set.</td></tr>
         </tbody>
@@ -589,19 +597,21 @@
       To turn them into an approximate moisture percentage, we used reference readings: our own sensor read about 322 counts
       in air and about 850 in freshly watered soil, and we compared these with readings published by other people using the
       same Adafruit STEMMA soil sensor. From those references we set a scale from 300 counts (0%) to 1000 counts (100%),
-      and the soil condition categories: very dry (under 400), needs water (400–599), getting dry (600–749), healthy and damp
+      and the soil condition categories: very dry (under 400), needs water (400–500), getting dry (501–749), healthy and damp
       (750–849), moist (850–949) and very wet (950 and up).</p>
-      <p>We have not measured completely dry soil ourselves yet, so the percentage is a useful approximation, not an exact
-      measurement. The percentage and its category are shown for reading only, and they do not change the advice code: the
-      "needs water" category describes the soil and is not a watering instruction.</p>
-      <p>Automatic watering advice still needs its own dry-soil threshold, and the light advice needs a light target for the
-      plant. Neither has been set yet, so the device gives no "needs water" instruction. The analysis starts empty whenever
-      the hub starts, so a restart or reboot begins at <code>COLLECTING</code> again.</p>
-      <p><strong>Planned next (not built yet):</strong> we plan to use <strong>500 raw counts</strong> as the watering
-      threshold. A smoothed soil reading of 500 or less would then mean the plant needs water. The categories would change to
-      match: very dry under 400, needs water 400–500, and getting dry 501–749. The probe check stays first: a reading near the
-      sensor's value in air (352 counts or less) still gives <code>CHECK_SOIL_PROBE</code> instead of watering advice, because
-      the probe may be out of the soil.</p>
+      <p><strong>Watering advice.</strong> From the same references we chose <strong>500 raw counts</strong> as the
+      dry-soil threshold. The probe check comes first, so the smoothed soil reading gives:</p>
+      <ul>
+        <li><strong>400–500:</strong> the "needs water" category (<code>NEEDS_WATER</code>), and the advice is <code>WATER</code>.</li>
+        <li><strong>353–399:</strong> the "very dry" category (<code>VERY_DRY</code>), and the advice is also <code>WATER</code>.</li>
+        <li><strong>352 or less:</strong> <code>CHECK_SOIL_PROBE</code> instead of watering advice, because a reading this close
+        to the sensor's value in air (about 322) may mean the probe is out of the soil.</li>
+      </ul>
+      <p>We have not measured completely dry soil ourselves yet, so the percentage and the threshold are useful
+      approximations, not exact measurements. There is no hysteresis: while the soil dries slowly through about 480 to 520
+      counts, the advice can switch between <code>WATER</code> and the other codes from one minute to the next. The light
+      advice still needs a light target for the plant, which has not been set. The analysis starts empty whenever the hub
+      starts, so a restart or reboot begins at <code>COLLECTING</code> again.</p>
     </div>
 
     <h3>Every output is labeled</h3>
@@ -650,7 +660,7 @@
     <h2>Results and limits</h2>
     <p class="lead">
       From <code>EVALUATION.md</code>: Raspberry Pi 3 B+ on the team's custom kernel, both live sensors, tag
-      <code>v0.1.0</code>. The provisional moisture estimate was added after these runs.
+      <code>v0.1.0</code>. The moisture estimate, the <code>WATER</code> advice and the Cockpit dashboard were added after these runs.
     </p>
     <div class="cards">
       <div class="card">
@@ -678,11 +688,10 @@
 
     <h3>Known limits</h3>
     <ul>
-      <li><strong>Not calibrated:</strong> no light target and no measured dry point, so no watering instruction.</li>
+      <li><strong>Partly calibrated:</strong> no light target yet, and the 500-count watering threshold was chosen without measuring dry soil. <code>WATER</code> advice has not been seen on the Pi with real dry soil.</li>
       <li><strong>Not built:</strong> storage-file rotation, the 32 MiB cap and 30-day deletion. The single storage file grows by about 0.46 MiB a day.</li>
       <li><strong>Not tested:</strong> an unplugged sensor on the Pi, a real power loss, and running for weeks.</li>
       <li><strong>Custom kernel:</strong> every Pi result ran on <code>6.18.50-plantmonitor-va48</code>; the service has not been tested on a stock kernel.</li>
-      <li><strong>Optional dashboard:</strong> proposed in PR #41 and not on <code>main</code>.</li>
     </ul>
 
     <h3>See it on the Pi</h3>
