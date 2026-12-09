@@ -14,6 +14,18 @@
  * and is above the most a day could hold (54,612 lx x 24 h). */
 #define LIGHT_TARGET_MAX_LUX_HOURS UINT64_C(2000000)
 
+/* The moisture bands must stay in order with every one non-empty, even
+ * if PLANT_SOIL_DRY_THRESHOLD_COUNTS (which sets GETTING_DRY) changes. */
+_Static_assert(PLANT_MOISTURE_NEEDS_WATER_MIN_COUNTS <
+               PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS &&
+               PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS <
+               PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS &&
+               PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS <
+               PLANT_MOISTURE_MOIST_MIN_COUNTS &&
+               PLANT_MOISTURE_MOIST_MIN_COUNTS <
+               PLANT_MOISTURE_VERY_WET_MIN_COUNTS,
+               "moisture bands out of order or empty");
+
 /* ---- settings ---- */
 
 /* plant_analysis_default_config: see plant_analysis.h. */
@@ -37,8 +49,14 @@ void plant_analysis_default_config(plant_analysis_config *cfg)
     /* Two such medians differ by noise alone by up to about
      * 3 x 18 x sqrt 2 = 75 counts. */
     cfg->soil_trend_min_change_counts = 75;
-    /* Not measured: no dry point and no plant, so nothing is guessed. */
-    cfg->soil_dry_threshold_set = 0;
+    /* Team decision, 2026-12-09: water at or below 500 counts. Not a
+     * measured dry-soil point (plant_analysis.h). It lies between the
+     * NEAR_AIR bound (352) and the moist band (795), as config_ok
+     * requires, so a probe in air still gives CHECK_SOIL_PROBE. */
+    cfg->soil_dry_threshold_set = 1;
+    cfg->soil_dry_threshold_counts = PLANT_SOIL_DRY_THRESHOLD_COUNTS;
+    cfg->soil_dry_threshold_measured = 0;
+    /* No plant chosen, so no light target. */
     cfg->light_target_set = 0;
     /* PROVISIONAL, not measured: the moisture estimate's ends, chosen by
      * the team on 2026-12-08 as reference values, not measured dry or wet
@@ -68,6 +86,9 @@ static int config_ok(const plant_analysis_config *c)
     moist_min = (uint64_t)c->soil_moist_ref_counts -
                 c->soil_moist_band_counts;
     if (near_air_max >= moist_min) {
+        return 0;
+    }
+    if (c->soil_dry_threshold_measured && !c->soil_dry_threshold_set) {
         return 0;
     }
     if (c->soil_dry_threshold_set &&
@@ -482,6 +503,7 @@ plant_analysis_status plant_analysis_evaluate(plant_analysis *pa,
     memset(out, 0, sizeof *out);
     out->light_target_set = c->light_target_set;
     out->soil_dry_threshold_set = c->soil_dry_threshold_set;
+    out->soil_dry_threshold_measured = c->soil_dry_threshold_measured;
     out->soil_estimate_refs_measured = c->soil_estimate_refs_measured;
     out->light_status = sensor_status(&pa->light, c->light_interval_ns, now_ns);
     out->soil_status = sensor_status(&pa->soil, c->soil_interval_ns, now_ns);
@@ -758,12 +780,10 @@ const char *plant_moisture_note(plant_moisture_band b)
     case PLANT_MOISTURE_NONE:
         return "";
     case PLANT_MOISTURE_VERY_DRY:
-        return "Estimate: very dry (provisional, not a watering "
-               "instruction). If the soil was not left to dry, check the "
-               "probe.";
+        return "Estimate: very dry (approximate). If the soil was not "
+               "left to dry, check the probe.";
     case PLANT_MOISTURE_NEEDS_WATER:
-        return "Estimate: needs water (provisional, not a watering "
-               "instruction).";
+        return "Estimate: needs water (approximate).";
     case PLANT_MOISTURE_GETTING_DRY:
         return "Estimate: getting dry.";
     case PLANT_MOISTURE_HEALTHY_DAMP:

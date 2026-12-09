@@ -1293,6 +1293,8 @@ static void test_advice_lines(void)
                         "soil_estimate_wet_ref_counts=1000 ") != NULL);
     assert(strstr(line, " soil_moisture_note=\"Estimate: moist, or "
                         "recently watered.") != NULL);
+    /* The default dry threshold (500) is set but not measured, so it is
+     * still listed as not calibrated, with the unset light target. */
     assert(strstr(line, " uncalibrated=light_target,soil_dry_threshold ")
            != NULL);
     assert(strstr(line, "not a sign of overwatering") != NULL);

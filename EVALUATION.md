@@ -19,9 +19,10 @@ and the soak used them without a rebuild
 That the loaded test ran the same binaries is inferred: its precheck
 confirmed a clean `v0.1.0` checkout and that the programs it started from
 `~/plant-monitor/build` were executable, but did not check their dates.
-No binary hashes were recorded. Since `v0.1.0`, the only behaviour change
-in `src/`, `include/` and `Makefile` is the provisional soil-moisture
-estimate (#44, `87a6968`), which these runs did not include. The other
+No binary hashes were recorded. Since `v0.1.0`, the behaviour changes
+in `src/`, `include/` and `Makefile` are the provisional soil-moisture
+estimate (#44, `87a6968`) and the 500-count dry-soil threshold with
+`WATER` advice (#49), which these runs did not include. The other
 changes there, and in `deploy/`, are comments and documentation (#43).
 **No pass/fail limits were set
 before either run** (the `TODO(team)` in `docs/design.md`, "Evaluation
@@ -212,7 +213,7 @@ restarts any child that exits or stops sending heartbeats.
 - **Reboot and Wi-Fi off ran once each**, on 2026-12-04 before the soak. Their results file, [`M4-systemd-reboot-wifi-pi-results.md`](docs/reviews/M4-systemd-reboot-wifi-pi-results.md), was written on 2026-12-07 from the evidence on the Pi (both checksum lists 8/8 OK). The outage lasted 5 minutes. A reboot with networking off, when the clock would stay untrusted, was not tested.
 - **Not tested:** an unplugged sensor (DEGRADED), a real power loss, a cold page cache for recovery, and running for weeks (log size and retention).
 - **The light capture's two slow readings** (385 ms and 927 ms) are unexplained; both were valid.
-- **The analysis is uncalibrated.** Dry soil was never measured (`M4-sensor-calibration-results.md`), so there is no "needs water" threshold. Lux has only the datasheet's ±20 % accuracy, and no plant's light target is set, so in the soak the hub's 3,019 advice lines were `NO_DATA` once (at start),
+- **The analysis is uncalibrated.** Dry soil was never measured (`M4-sensor-calibration-results.md`), so `v0.1.0` had no "needs water" threshold (the 500-count threshold added later in #49 is a team choice, not a measurement). Lux has only the datasheet's ±20 % accuracy, and no plant's light target is set, so in the soak the hub's 3,019 advice lines were `NO_DATA` once (at start),
   `COLLECTING` 1,152 times and then `UNCALIBRATED` 1,866 times
   (`uncalibrated=light_target,soil_dry_threshold`), although it was
   measuring the light (for example, 5,694 lux-hours in the last 24 h at the
