@@ -420,3 +420,9 @@ bug that you caught.
     - failed rows "none in this run"; snapshot #8754 fresh; the historical label shown.
   - **Unchecked, by his statement:** the certificate, console errors, a refused `plantmonitor` login, the exporter-stop banner.
   - **Recorded as reported.** The first paste was an unfilled template, so nothing was recorded from it.
+- **Browser console (2026-12-08):**
+  - **Reported by Jesse:**
+    - repeated "Permissions policy violation: unload is not allowed in this document" (`cockpit.js:6`, `shell.js:104`);
+    - a 404 for `shell/assets/fonts/RedHatText/RedHatTextVF.woff2` (`shell.min.css:1`);
+    - the dashboard renders and updates.
+  - **Recorded as not clean.** Our page has no unload handler and no font URL, so both errors come from installed Cockpit files. Package attribution on the Pi is pending a read-only check, and no policy was weakened.

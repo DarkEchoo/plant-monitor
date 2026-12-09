@@ -484,3 +484,23 @@ Jesse, as the viewer account over Tailscale, page at `4d1f5e3`. No script log wa
 - failed rows: Python `test_failed_attempt_keeps_the_last_valid_reading` and Node `a failed attempt shows its cause, never a value`.
 
 **Michael:** his LAN observations, his written confirmation of the relayed agreements and his re-review are pending. They must come from him.
+
+### Round 11 addendum: browser console (Jesse, Tailscale; as he reported it)
+
+The console check is **not clean**. Jesse reported two errors; the dashboard still renders and its snapshot updates.
+
+**Errors reported:**
+1. Repeated "Permissions policy violation: unload is not allowed in this document", from `cockpit.js:6` and `shell.js:104`.
+2. A 404 for `shell/assets/fonts/RedHatText/RedHatTextVF.woff2`, requested by `shell.min.css:1`.
+
+**Where they come from:**
+- **Our page is ruled out by inspection.** `interface/cockpit/plant-monitor/` has no `unload` or `beforeunload` handler, no `@font-face` rule and no font URL. Its CSS only names "Red Hat Text" in a `font-family` list, and that fetches nothing. The page's only Cockpit file is `../base1/cockpit.js`, Cockpit's own library, which every Cockpit page loads.
+- **Both errors therefore come from files of the installed Cockpit package:**
+  - `cockpit.js` is the library just mentioned;
+  - `shell.js` and `shell.min.css` belong to the outer shell, not our iframe.
+- **Not yet confirmed on the Pi:** which package and version owns them; whether the font file is missing from the package or only from that path; and the browser's name and version. A read-only check is pending.
+
+**Impact (assessment):**
+- **Unload:** Chromium-based browsers are phasing out `unload` handlers, and the browser blocks them in this document. The handlers then don't run when the page closes. Cockpit's channels still end when the WebSocket closes. The page's read-only behavior, its freshness rules and the CURRENT/STALE logic don't rely on `unload`.
+- **Font:** the shell falls back to another font. This is cosmetic only.
+- **Neither is a security problem.** No security policy is weakened to hide them: there is no `Permissions-Policy` override, and no package upgrade just to hide warnings.
