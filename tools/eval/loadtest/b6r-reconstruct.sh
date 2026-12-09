@@ -2,6 +2,8 @@
 # b6r-reconstruct.sh T: the window end was not marked live (the Mac-side
 # timer ran late). Rebuild LOAD_TO_MONO_NS from the test's own logs, check
 # it against vmstat, and append the method and result to NOTE.txt.
+# Step 6r of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
 set -euo pipefail
 T=$1
 

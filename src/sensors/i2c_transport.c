@@ -1,3 +1,10 @@
+/*
+ * src/sensors/i2c_transport.c: I2C transport front end: argument checks and
+ * result bookkeeping around the backend's operation table (write, read, wait,
+ * close). Owns nothing itself; the backend owns its resources until
+ * i2c_device_close.
+ */
+
 #include "sensors/i2c_transport.h"
 
 #include <stddef.h>

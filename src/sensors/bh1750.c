@@ -1,3 +1,10 @@
+/*
+ * src/sensors/bh1750.c: BH1750 driver: Power On, one-time H-resolution
+ * measurement and the raw count to millilux conversion, over a borrowed
+ * i2c_device. Stateless. Datasheet values and the conversion are documented
+ * in sensors/bh1750.h.
+ */
+
 #include "sensors/bh1750.h"
 
 #include <stddef.h>

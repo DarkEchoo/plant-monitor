@@ -399,7 +399,7 @@ static void test_stage_names(void)
 
 /*
  * test_stored_stage_codes: these numbers are stored on disk (byte 37 of
- * the storage record proposed in PR #5), so they must never change.
+ * the storage record, storage/record.h), so they must never change.
  */
 static void test_stored_stage_codes(void)
 {

@@ -54,8 +54,8 @@
 #define BH1750_H_RES_MAX_WAIT_US 180000u
 
 /*
- * Stored codes: the storage record proposed in Michael's storage design
- * (PR #5, docs/design.md) writes these values to disk in byte 37, so
+ * Stored codes: the storage record (storage/record.h; docs/design.md,
+ * "Record format") writes these values to disk in byte 37, so
  * existing values never change. Add new stages only at the end, with the
  * next unused number.
  */

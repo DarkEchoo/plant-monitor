@@ -1,6 +1,12 @@
 #!/bin/bash
 # b1-precheck.sh: read-only pre-checks for the loaded CPU test.
 # Prints OK/FAIL per check; exits 0 only if every check passes.
+# Step 1 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: writes no files (reads systemctl, pgrep, git, df, /proc,
+# verifies the soak manifest, and probes bus 1 with i2cdetect -y 1). The
+# expected HEAD below is the v0.1.0 build the test used; update it for a
+# rerun on another build.
 set -u
 unit=plant-monitor@plantmonitor.service
 B=$HOME/plant-monitor/build

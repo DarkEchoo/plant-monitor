@@ -48,9 +48,9 @@
 #define I2C_ADDRESS_7BIT_MAX 0x7f
 
 /*
- * Stored codes: the storage record proposed in Michael's storage design
- * (PR #5, docs/design.md) writes these values to disk in byte 36, so
- * existing values never change. Add new statuses only at the end, with the
+ * Stored codes: the storage record (storage/record.h; docs/design.md,
+ * "Record format") writes these values to disk in byte 36, so existing
+ * values never change. Add new statuses only at the end, with the
  * next unused number.
  */
 typedef enum {
@@ -80,15 +80,40 @@ typedef struct {
 
 typedef struct {
     const i2c_device_ops *ops;  /* NULL once closed */
-    void *ctx;
+    void *ctx;                  /* backend state, owned by the backend */
     uint8_t address_7bit;
-    int is_simulated;
+    int is_simulated;           /* 1 for mock devices: their readings are
+                                   labelled SIMULATED downstream */
 } i2c_device;
 
+/*
+ * i2c_device_write, i2c_device_read: one transaction of len bytes, ending
+ * in STOP. INVALID_ARGUMENT (backend not called) for a closed device, a
+ * NULL callback, a NULL buf or len 0. A backend OK that moved a different
+ * number of bytes becomes SHORT_TRANSFER, so partial data is never OK.
+ * requested_len is always len; os_errno is nonzero only for OS_ERROR (the
+ * backend contract above).
+ */
 i2c_result i2c_device_write(i2c_device *dev, const uint8_t *buf, size_t len);
 i2c_result i2c_device_read(i2c_device *dev, uint8_t *buf, size_t len);
+
+/*
+ * i2c_device_wait_us: wait at least duration_us (the backend retries
+ * toward the same deadline after EINTR). INVALID_ARGUMENT for a closed
+ * device or a NULL callback. Both byte counts in the result are 0.
+ */
 i2c_result i2c_device_wait_us(i2c_device *dev, uint32_t duration_us);
+
+/*
+ * i2c_device_close: release the backend's resources. Afterwards the device
+ * is closed (ops and ctx NULL) even if the backend reported an error, as
+ * close(2) releases a descriptor even when it fails. A closed device or
+ * one with no close callback is refused with INVALID_ARGUMENT and left as
+ * it was.
+ */
 i2c_result i2c_device_close(i2c_device *dev);
+
+/* i2c_status_name: stable text for logs, "UNKNOWN" for any other value. */
 const char *i2c_status_name(i2c_status status);
 
 #endif

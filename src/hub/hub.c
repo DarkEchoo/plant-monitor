@@ -1,3 +1,12 @@
+/*
+ * src/hub/hub.c: Hub core: checks each wire v1 message (ipc/wire.h), assigns
+ * the storage sequence, batches records into the log writer
+ * (storage/log_writer.h), feeds accepted readings to the analysis
+ * (analysis/plant_analysis.h), and writes the hub's text log lines. No
+ * socket, clock or signal calls: bytes, connection events and times come from
+ * hub_linux.c. Contract: hub/hub.h.
+ */
+
 #include "hub/hub.h"
 
 #include "sensors/seesaw_soil.h"
@@ -780,6 +789,10 @@ static hub_status log_advice(hub *h, const char *trigger)
     } else {
         (void)snprintf(trend, sizeof trend, "none");
     }
+    /* One key=value advice line. EVALUATION.md and tools/eval/README.md
+     * quote values from it by key (light_mlx_hours_24h), so keep key
+     * names stable. The quoted notes contain spaces: soak/kv.h would
+     * cut them at the first space, and no tool reads them. */
     (void)snprintf(
         buf, sizeof buf,
         " trigger=%s advice=%s uncalibrated=%s"

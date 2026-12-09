@@ -1841,6 +1841,12 @@ typedef struct {
 
 static guard_fake g_guard;
 
+/*
+ * guard_hook, guard_set, guard_getppid: the fake child-guard steps.
+ * guard_hook and guard_set record their call order in g_guard (the test
+ * checks the hook runs before the death signal is set); guard_set returns
+ * the scripted result and errno, and guard_getppid the scripted parent PID.
+ */
 static void guard_hook(void *ctx_ptr)
 {
     (void)ctx_ptr;
@@ -1973,6 +1979,7 @@ typedef struct {
     int go_r;
 } race_ctx;
 
+/* race_hook: tell the test the child is inside the window, then wait. */
 static void race_hook(void *ctx_ptr)
 {
     race_ctx *r = ctx_ptr;

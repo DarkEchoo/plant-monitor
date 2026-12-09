@@ -1,6 +1,11 @@
 #!/bin/bash
 # b6-endwindow.sh T: while the load still runs (1700-1790 s after it
 # started), mark LOAD_TO_MONO_NS; then wait for the load to end by itself.
+# Step 6 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Exit status: 0 WINDOW PASS; 2 if run before 1700 s (run it again
+# later); 1 for any failure. Writes window_end_marked and appends to
+# NOTE.txt. Used instead: b6r-reconstruct.sh on 2026-12-07 (README).
 set -euo pipefail
 T=$1
 

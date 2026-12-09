@@ -1,5 +1,8 @@
 #!/bin/bash
 # b5-mid.sh T: read-only halfway check of the loaded test.
+# Step 5 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: none. Exits 1 (MID FAIL) if any check fails.
 set -uo pipefail
 T=$1
 bad=0

@@ -2,6 +2,8 @@
 # b-abort.sh T: emergency stop of THIS test only (its load, monitors,
 # recorder and supervisor, found by recorded PID or by the test folder in
 # the command line). Never touches the service or other folders.
+# Emergency stop for the loaded-test procedure (tools/eval/README.md); run
+# on the Pi as the product user. Sends SIGTERM only to PIDs it can tie to T.
 set -uo pipefail
 T=$1
 [ -f "$T/NOTE.txt" ] || { echo "not a test folder: $T"; exit 1; }

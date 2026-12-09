@@ -19,8 +19,8 @@
  * Tests for wire v1 ("Message contract (wire v1)" in docs/design.md).
  * Every message is SIMULATED test data built in memory by the test: no
  * sensor, socket, clock or file is used, and no value is a measurement.
- * The hub-side rules are tested here; sender-side tests (the capture
- * sink) are Jesse's, in a later change.
+ * The hub-side rules are tested here; the sender side (the capture
+ * socket sink) is tested in test_capture_socket.c.
  */
 
 #define SEC UINT64_C(1000000000)

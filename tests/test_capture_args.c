@@ -160,6 +160,11 @@ static void test_help(void)
  */
 static void test_rejects(void)
 {
+    /* Boundary values, one past each documented limit (capture_args.h):
+     * bus 4294967296 is UINT_MAX + 1; soil address 0x3a is one past 0x39;
+     * --tick-ms 99 and 3600001 are just outside 100-3600000; --every 1001
+     * is past 1000; 0x80 is not a 7-bit address. "+1", " 2" and "-2" check
+     * that strtoul's sign and space handling is refused. */
     static char *const none[] = {NULL};
     static char *const no_sensor[] = {"--bus", "1", NULL};
     static char *const no_bus[] = {"--sensor", "light", NULL};

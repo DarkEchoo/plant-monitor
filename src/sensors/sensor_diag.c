@@ -1,3 +1,10 @@
+/*
+ * src/sensors/sensor_diag.c: sensor-diag: initialize each sensor once, take a
+ * few measurements and print one diagnostic line per step. Devices and the
+ * clock come through seams, so the tests run it against the mock. Never
+ * retries.
+ */
+
 #include "sensors/sensor_diag.h"
 
 #include "sensors/bh1750.h"

@@ -1,6 +1,11 @@
 #!/bin/bash
 # b8-report.sh T: with nothing running, make the soak report and the test
 # folder's MANIFEST.sha256, then re-check the soak evidence and the unit.
+# Step 8 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: writes report.txt, report.stderr and MANIFEST.sha256 in
+# T and appends to NOTE.txt; re-verifies the soak manifest (10 entries)
+# and that the unit is still inactive and disabled.
 set -euo pipefail
 T=$1
 B=$HOME/plant-monitor/build

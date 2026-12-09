@@ -1,3 +1,13 @@
+/*
+ * src/hub/hub_linux.c: plant-hub process: builds the hub.sock and hub.lock
+ * paths, takes the single-instance flock, runs storage recovery, listens
+ * on the Unix-domain socket, and runs one single-threaded pselect loop
+ * (stop signals are blocked except inside pselect) that accepts
+ * connections, reads bytes into the hub core, runs the flush and heartbeat
+ * timers and handles the planned shutdown. Sends heartbeat v1 messages
+ * with --heartbeat-fd. Contract and startup order: hub/hub_linux.h.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 /* flock() is BSD, not POSIX: glibc declares it under _DEFAULT_SOURCE. */
 #define _DEFAULT_SOURCE

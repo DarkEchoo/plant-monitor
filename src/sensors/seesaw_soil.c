@@ -1,3 +1,11 @@
+/*
+ * src/sensors/seesaw_soil.c: Seesaw soil driver: software reset and
+ * hardware-ID check, then raw capacitance reads (touch channel 0) over a
+ * borrowed i2c_device, with the register-write-then-delay-then-read sequence
+ * the seesaw firmware needs. Raw counts only; sources and limits are in
+ * sensors/seesaw_soil.h.
+ */
+
 #include "sensors/seesaw_soil.h"
 
 #include <stddef.h>

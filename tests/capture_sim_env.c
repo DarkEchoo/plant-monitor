@@ -36,6 +36,7 @@ static i2c_result fail_xfer(size_t len)
     return r;
 }
 
+/* fake_write, fake_read: the device's transfers; both always fail. */
 static i2c_result fake_write(void *ctx, const uint8_t *buf, size_t len)
 {
     (void)ctx;

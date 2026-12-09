@@ -1,3 +1,9 @@
+/*
+ * src/storage/record.c: Storage record v1 encode and decode, byte by byte in
+ * little-endian order with a CRC-32 over bytes 0-43. Pure. Layout:
+ * storage/record.h and "Record format" in docs/design.md.
+ */
+
 #include "storage/record.h"
 
 #include "storage/crc32.h"

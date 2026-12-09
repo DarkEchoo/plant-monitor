@@ -1,3 +1,11 @@
+/*
+ * src/sensors/capture_linux.c: Real Linux seams for capture_run:
+ * clock_gettime, clock_nanosleep with TIMER_ABSTIME, adjtimex (read-only) for
+ * clock trust, and SIGTERM/SIGINT handlers that set a sig_atomic_t stop flag.
+ * System calls go through the seam in capture_linux_sys.h for tests. Also
+ * linked into plant-hub for its clocks and stop handlers.
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "sensors/capture_linux.h"

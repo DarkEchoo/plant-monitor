@@ -64,6 +64,7 @@ static int inner_heartbeat(void *ctx, const capture_heartbeat *h)
     return w->inner_errno;
 }
 
+/* inner_sample: the inner sink's sample callback; counts, always OK. */
 static int inner_sample(void *ctx, const capture_sample *s)
 {
     world *w = ctx;

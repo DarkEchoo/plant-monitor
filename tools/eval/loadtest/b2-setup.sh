@@ -1,6 +1,11 @@
 #!/bin/bash
 # b2-setup.sh: create a NEW test folder, the thermal monitor and NOTE.txt.
 # Prints T=<folder>. Exits non-zero on any failure.
+# Step 2 of the loaded-test procedure (tools/eval/README.md). Run on the
+# Pi as the product user, detached as the README shows.
+# Side effects: creates ~/loadtest-<time>/ (mode 700) with run/, data/,
+# thermal-monitor.sh and NOTE.txt. Refuses to run while the unit or any
+# plant- process is active. Pass the printed T to every later step.
 set -euo pipefail
 unit=plant-monitor@plantmonitor.service
 

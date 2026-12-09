@@ -8,17 +8,17 @@
 
 /*
  * Capture core: the sampling loop for ONE sensor (light or soil). The same
- * core is meant to run later as two separate processes, one per sensor.
- * There is no capture program yet, no socket, no supervisor and no
- * storage: devices, clocks, sleeping, the stop request and the output all
- * come through the seams below.
+ * core runs as two separate plant-capture processes, one per sensor
+ * (src/capture_main.c). The core itself makes no device, clock, socket or
+ * storage calls: devices, clocks, sleeping, the stop request and the
+ * output all come through the seams below.
  *
  * The core captures only. Analysis, calibration, light accumulation,
  * moisture trends, fusion and plant-care advice are out of scope.
  *
  * PROVISIONAL. Every rate, backoff and reinitialization value here is a
- * proposal for review with Michael, not an agreed requirement. The design
- * (PR #5, unmerged) still lists the rates as "to be confirmed by both
+ * proposal for review with Michael, not an agreed requirement.
+ * docs/design.md still lists the rates as "to be confirmed by both
  * partners".
  *
  * Schedule. Ticks fall on absolute CLOCK_MONOTONIC deadlines,
@@ -80,7 +80,8 @@
  *
  * Output. The in-memory capture_sample and capture_heartbeat use the
  * drivers' own types. They are deliberately NOT the storage-record layout
- * or a wire format, which the partners have not agreed yet.
+ * or a wire format: the sinks convert them (wire v1 in ipc/wire.h, storage
+ * records in storage/capture_record.h).
  */
 
 /* Proposals for review, not agreed requirements. */
