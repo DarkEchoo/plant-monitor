@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2440" height="1480" viewBox="0 0 2440 1480" role="img" aria-label="Plant Monitor as-built UML style module and dataflow diagram">
+<defs><marker id="arrow" markerWidth="11" markerHeight="11" refX="9" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 Z" fill="#31516d"/></marker><marker id="dasharrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 Z" fill="#75849b"/></marker></defs>
+<rect width="100%" height="100%" fill="#f7f9fc"/>
+<text x="80" y="83" font-family="DejaVu Sans" font-size="55" fill="#153147" font-weight="bold" text-anchor="start" >Plant Monitor</text>
+<text x="590" y="83" font-family="DejaVu Sans" font-size="48" fill="#39566f" font-weight="normal" text-anchor="start" >—  As-Built Core Modules</text>
+<text x="82" y="119" font-family="DejaVu Sans" font-size="22" fill="#5b7187" font-weight="normal" text-anchor="start" >UML-style C module model  •  verified against repository headers and hub source</text>
+<rect x="530" y="162" width="1350" height="235" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M548,162 H1862 Q1880,162 1880,180 V239 H530 V180 Q530,162 548,162" fill="#d9e6fb"/>
+<text x="554" y="211" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Supervisor  ·  plant-supervisor</text>
+<text x="554" y="278" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >supervisor_timing  |  supervisor_child_spec</text>
+<line x1="554" x2="1856" y1="296" y2="296" stroke="#e0e7ef" stroke-width="2"/>
+<text x="558" y="322" font-family="DejaVu Sans" font-size="25" fill="#27394b" font-weight="normal" text-anchor="start" >fork / exec / waitpid  •  heartbeat pipes  •  restart with backoff</text>
+<text x="558" y="359" font-family="DejaVu Sans" font-size="25" fill="#27394b" font-weight="normal" text-anchor="start" >Child heartbeats every 10 s; first within 60 s, then within 30 s</text>
+<rect x="70" y="484" width="510" height="570" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M88,484 H562 Q580,484 580,502 V561 H70 V502 Q70,484 88,484" fill="#ddf3e6"/>
+<text x="94" y="533" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Sensor Capture</text>
+<text x="94" y="600" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >capture_config  |  capture_sample</text>
+<line x1="94" x2="556" y1="618" y2="618" stroke="#e0e7ef" stroke-width="2"/>
+<text x="95" y="668" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >BH1750 light + Adafruit seesaw soil</text>
+<text x="95" y="716" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Separate process for each sensor</text>
+<text x="95" y="764" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >10 s ticks; light every tick</text>
+<text x="95" y="812" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Soil every 6 ticks (60 s)</text>
+<text x="95" y="860" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Sample sequence and timestamps</text>
+<text x="95" y="908" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >capture_run(...)</text>
+<text x="95" y="956" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >capture_sink.emit_sample(...)</text>
+<rect x="655" y="484" width="405" height="570" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M673,484 H1042 Q1060,484 1060,502 V561 H655 V502 Q655,484 673,484" fill="#e6ebfc"/>
+<text x="679" y="533" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >IPC  /  Wire v1</text>
+<text x="679" y="600" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >wire_stream  |  wire_check</text>
+<line x1="679" x2="1036" y1="618" y2="618" stroke="#e0e7ef" stroke-width="2"/>
+<text x="680" y="668" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Unix-domain socket (stream)</text>
+<text x="680" y="716" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >48-byte wire messages</text>
+<text x="680" y="764" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Hub sequence = 0 in transit</text>
+<text x="680" y="812" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Capture source sequence</text>
+<text x="680" y="860" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >CRC, types, flags, clocks</text>
+<text x="680" y="908" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Per-connection validation</text>
+<text x="680" y="956" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >wire_encode_sample(...)</text>
+<rect x="1135" y="484" width="540" height="570" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M1153,484 H1657 Q1675,484 1675,502 V561 H1135 V502 Q1135,484 1153,484" fill="#ddf3e6"/>
+<text x="1159" y="533" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Hub  ·  plant-hub</text>
+<text x="1159" y="600" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >hub  |  hub_connection</text>
+<line x1="1159" x2="1651" y1="618" y2="618" stroke="#e0e7ef" stroke-width="2"/>
+<text x="1160" y="668" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >One shared log writer</text>
+<text x="1160" y="716" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Validates accepted messages</text>
+<text x="1160" y="764" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Assigns hub-wide sequence</text>
+<text x="1160" y="812" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Tracks per-sensor counts</text>
+<text x="1160" y="860" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Feeds accepted reads to analysis</text>
+<text x="1160" y="908" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >hub_connection_data(...)</text>
+<text x="1160" y="956" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >hub_timers(...) / hub_close(...)</text>
+<rect x="1750" y="484" width="615" height="570" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M1768,484 H2347 Q2365,484 2365,502 V561 H1750 V502 Q1750,484 1768,484" fill="#fff0d7"/>
+<text x="1774" y="533" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Storage  ·  append-only</text>
+<text x="1774" y="600" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >storage_log_writer  |  storage_record</text>
+<line x1="1774" x2="2341" y1="618" y2="618" stroke="#e0e7ef" stroke-width="2"/>
+<text x="1775" y="668" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >48-byte little-endian log records</text>
+<text x="1775" y="716" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >CRC-32 in bytes 44–47</text>
+<text x="1775" y="764" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Batch size: 32 records</text>
+<text x="1775" y="812" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Flush on batch / deadline / close</text>
+<text x="1775" y="860" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >fdatasync() for durability</text>
+<text x="1775" y="908" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >storage_log_append(...)</text>
+<text x="1775" y="956" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >storage_log_flush_if_due(...)</text>
+<rect x="1135" y="1140" width="540" height="255" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M1153,1140 H1657 Q1675,1140 1675,1158 V1217 H1135 V1158 Q1135,1140 1153,1140" fill="#def1f2"/>
+<text x="1159" y="1189" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Plant Analysis</text>
+<text x="1159" y="1256" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >plant_analysis_config  |  result</text>
+<line x1="1159" x2="1651" y1="1274" y2="1274" stroke="#e0e7ef" stroke-width="2"/>
+<text x="1160" y="1310" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >5-reading soil median + trend</text>
+<text x="1160" y="1346" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Hourly / 24-hour light exposure</text>
+<text x="1160" y="1382" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Provisional 300–1000 moisture scale</text>
+<rect x="1750" y="1140" width="615" height="255" rx="18" fill="white" stroke="#bfcddd" stroke-width="2.6"/>
+<path d="M1768,1140 H2347 Q2365,1140 2365,1158 V1217 H1750 V1158 Q1750,1140 1768,1140" fill="#f8e2db"/>
+<text x="1774" y="1189" font-family="DejaVu Sans" font-size="32" fill="#18334c" font-weight="bold" text-anchor="start" >Crash Recovery</text>
+<text x="1774" y="1256" font-family="DejaVu Sans" font-size="23" fill="#55718a" font-weight="bold" text-anchor="start" >storage/recovery.h  |  on hub open</text>
+<line x1="1774" x2="2341" y1="1274" y2="1274" stroke="#e0e7ef" stroke-width="2"/>
+<text x="1775" y="1310" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Scan / validate record boundaries</text>
+<text x="1775" y="1346" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Recover explainable torn tail; sync</text>
+<text x="1775" y="1382" font-family="DejaVu Sans" font-size="23" fill="#27394b" font-weight="normal" text-anchor="start" >Refuse unexplained log corruption</text>
+<rect x="70" y="1140" width="990" height="255" rx="18" fill="#eef2f8" stroke="#c4d1df" stroke-width="2"/>
+<text x="96" y="1191" font-family="DejaVu Sans" font-size="29" fill="#23415a" font-weight="bold" text-anchor="start" >Key relationships</text>
+<text x="96" y="1244" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Solid arrows: samples / validated records / calls</text>
+<text x="96" y="1287" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Dashed arrows: supervisor monitors and restarts processes</text>
+<text x="96" y="1330" font-family="DejaVu Sans" font-size="24" fill="#27394b" font-weight="normal" text-anchor="start" >Analysis estimate is descriptive; it does NOT trigger watering advice.</text>
+<path d="M580 787 H650" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M1060 787 H1130" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M1675 787 H1745" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M1330 1054 V1135" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M1565 1140 V1060" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M2060 1054 V1135" fill="none" stroke="#31516d" stroke-width="4"  marker-end="url(#arrow)"/>
+<path d="M690 397 V441 H320 V480" fill="none" stroke="#75849b" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#dasharrow)"/>
+<path d="M1665 397 V440 H1415 V480" fill="none" stroke="#75849b" stroke-width="4" stroke-dasharray="12 10" marker-end="url(#dasharrow)"/>
+<text x="80" y="1450" font-family="DejaVu Sans" font-size="19" fill="#667b8c" font-weight="normal" text-anchor="start" >Scope: C core, not the optional Cockpit UI.  |  Runtime supervisor manages hub + two capture processes; storage and analysis are hub modules.</text>
+</svg>

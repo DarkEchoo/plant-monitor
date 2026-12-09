@@ -43,8 +43,10 @@ runs in it.
   are never stored in the same file.
 
 How the parts fit together: `docs/design.md`. The code, module by module:
-`docs/codebase.md`. UML class diagram of the core data and modules:
-[`docs/diagrams/core-data-module-model.png`](docs/diagrams/core-data-module-model.png).
+`docs/codebase.md`. Diagrams: the core modules
+([`docs/diagrams/plant-monitor-core-uml-verified.svg`](docs/diagrams/plant-monitor-core-uml-verified.svg))
+and the complete system
+([`docs/diagrams/plant-monitor-complete-system.svg`](docs/diagrams/plant-monitor-complete-system.svg)).
 
 ## Hardware
 

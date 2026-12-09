@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2100" height="1250" viewBox="0 0 2100 1250" role="img" aria-labelledby="title desc">
+<title id="title">Plant Monitor — Complete System Architecture</title>
+<desc id="desc">Raspberry Pi 3 B+ with BH1750 and Adafruit seesaw soil sensors, independent C capture processes, Unix-domain socket, hub, plant analysis, append-only durable storage, process supervisor and systemd, plus optional separate read-only Cockpit exporter and network dashboard and evaluation tools.</desc>
+<defs>
+  <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 Z" fill="#28516b"/></marker>
+  <marker id="darr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L10,5 L0,10 Z" fill="#7d698c"/></marker>
+  <style>
+  text {font-family:Inter,'DejaVu Sans',Arial,sans-serif;fill:#18354a}
+  .title{font-size:50px;font-weight:750;letter-spacing:-1px}
+  .subtitle{font-size:20px;fill:#50677a}
+  .section{font-size:27px;font-weight:720}
+  .cardtitle{font-size:24px;font-weight:720}
+  .body{font-size:18px;font-weight:450}
+  .small{font-size:16px;fill:#415669}
+  .micro{font-size:15px;fill:#4a6072}
+  .arrow{fill:none;stroke:#28516b;stroke-width:3;stroke-linejoin:round;stroke-linecap:round;marker-end:url(#arr)}
+  .supervise{fill:none;stroke:#7d698c;stroke-width:3;stroke-dasharray:10 8;stroke-linejoin:round;marker-end:url(#darr)}
+  .read{fill:none;stroke:#327b85;stroke-width:3;stroke-dasharray:5 7;marker-end:url(#arr)}
+  </style>
+</defs>
+<rect width="2100" height="1250" fill="#f7fafc"/>
+<text x="72" y="84" class="title">Plant Monitor — Complete System Architecture</text>
+<text x="74" y="120" class="subtitle">As-built product core • optional Cockpit interface • soak and evaluation tools</text>
+<rect x="303" y="168" width="1327" height="995" rx="24" fill="#f1f7fd" stroke="#7197be" stroke-width="3" />
+<rect x="327" y="181" width="415" height="56" rx="14" fill="#d7e9f9" stroke="#d7e9f9" stroke-width="0" />
+<text x="345" y="220" class="section">Raspberry Pi 3 Model B+</text>
+<text x="1438" y="215" class="small" text-anchor="end">host device</text>
+<rect x="545" y="255" width="820" height="91" rx="16" fill="#f2edfc" stroke="#a48bc5" stroke-width="2" />
+<text x="568" y="289" class="cardtitle">systemd  •  plant-monitor@plantmonitor.service</text>
+<text x="568" y="323" class="small">Starts/restarts the product supervisor; the core works offline</text>
+<path class="arrow" d="M955 346 V389"/>
+<text x="972" y="375" class="micro">starts</text>
+<rect x="735" y="390" width="470" height="117" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M752 390 H1188 Q1205 390 1205 407 V445 H735 V407 Q735 390 752 390" fill="#dbe7f8"/>
+<text x="755" y="426" class="cardtitle">Supervisor · plant-supervisor</text>
+<text x="755" y="479" class="body">Starts hub + both captures; watches heartbeats</text>
+<text x="755" y="506" class="body">Restarts crashed/hung children with backoff</text>
+<rect x="352" y="597" width="265" height="151" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M369 597 H600 Q617 597 617 614 V652 H352 V614 Q352 597 369 597" fill="#d9f1e2"/>
+<text x="372" y="633" class="cardtitle">Light capture</text>
+<text x="372" y="686" class="small">BH1750: reads every 10 s</text>
+<text x="372" y="713" class="small">Independent C process</text>
+<text x="372" y="740" class="small">Emits samples + heartbeat</text>
+<rect x="352" y="799" width="265" height="151" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M369 799 H600 Q617 799 617 816 V854 H352 V816 Q352 799 369 799" fill="#d9f1e2"/>
+<text x="372" y="835" class="cardtitle">Soil capture</text>
+<text x="372" y="888" class="small">STEMMA seesaw: every 60 s</text>
+<text x="372" y="915" class="small">Independent C process</text>
+<text x="372" y="942" class="small">Emits samples + heartbeat</text>
+<rect x="675" y="692" width="161" height="152" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M692 692 H819 Q836 692 836 709 V747 H675 V709 Q675 692 692 692" fill="#dfecfa"/>
+<text x="695" y="728" class="cardtitle">IPC socket</text>
+<text x="695" y="781" class="small">AF_UNIX stream</text>
+<text x="695" y="806" class="small">48-byte wire v1</text>
+<text x="695" y="831" class="small">Samples + heartbeats</text>
+<rect x="884" y="603" width="289" height="247" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M901 603 H1156 Q1173 603 1173 620 V658 H884 V620 Q884 603 901 603" fill="#dceee4"/>
+<text x="904" y="639" class="cardtitle">Hub · plant-hub</text>
+<text x="904" y="692" class="small">Validates and accepts samples</text>
+<text x="904" y="718" class="small">Assigns shared sequence</text>
+<text x="904" y="744" class="small">Buffers / batches records</text>
+<text x="904" y="770" class="small">Runs analysis</text>
+<text x="904" y="796" class="small">Only process that writes</text>
+<text x="904" y="822" class="small">the durable plant log</text>
+<rect x="1225" y="591" width="369" height="210" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1242 591 H1577 Q1594 591 1594 608 V646 H1225 V608 Q1225 591 1242 591" fill="#dceee4"/>
+<text x="1245" y="627" class="cardtitle">Plant analysis · C module</text>
+<text x="1245" y="680" class="small">5-reading soil median + trend</text>
+<text x="1245" y="706" class="small">Light exposure over 24 hours</text>
+<text x="1245" y="732" class="small">Provisional 300–1000 soil scale</text>
+<text x="1245" y="758" class="small">Advice/status; estimate is not</text>
+<text x="1245" y="784" class="small">a watering decision</text>
+<rect x="1234" y="863" width="360" height="151" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1251 863 H1577 Q1594 863 1594 880 V918 H1234 V880 Q1234 863 1251 863" fill="#fff0d1"/>
+<text x="1254" y="899" class="cardtitle">Append-only storage</text>
+<text x="1254" y="952" class="small">48-byte records + CRC-32</text>
+<text x="1254" y="979" class="small">Batching + fdatasync()</text>
+<text x="1254" y="1006" class="small">Recover torn tail on hub open</text>
+<rect x="351" y="1001" width="546" height="128" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M368 1001 H880 Q897 1001 897 1018 V1056 H351 V1018 Q351 1001 368 1001" fill="#e6eef6"/>
+<text x="371" y="1037" class="cardtitle">Runtime logs / state</text>
+<text x="371" y="1090" class="small">/var/lib/plant-monitor/run/</text>
+<text x="371" y="1116" class="small">Supervisor, hub, light and soil text logs</text>
+<rect x="943" y="1038" width="651" height="91" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M960 1038 H1577 Q1594 1038 1594 1055 V1093 H943 V1055 Q943 1038 960 1038" fill="#e6eef6"/>
+<text x="963" y="1074" class="cardtitle">Stored plant readings</text>
+<text x="963" y="1127" class="small">/var/lib/plant-monitor/data/ · append-only log files</text>
+<rect x="38" y="423" width="223" height="535" rx="20" fill="#ffffff" stroke="#8ca8c3" stroke-width="2" />
+<text x="63" y="466" class="cardtitle">Physical sensors</text>
+<rect x="57" y="528" width="185" height="160" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M74 528 H225 Q242 528 242 545 V583 H57 V545 Q57 528 74 528" fill="#e5f5e8"/>
+<text x="77" y="564" class="cardtitle">BH1750 light</text>
+<text x="77" y="617" class="small">I²C bus 1</text>
+<text x="77" y="641" class="small">address 0x23</text>
+<text x="77" y="665" class="small">Measures ambient</text>
+<text x="77" y="689" class="small">illumination</text>
+<rect x="57" y="744" width="185" height="165" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M74 744 H225 Q242 744 242 761 V799 H57 V761 Q57 744 74 744" fill="#e5f5e8"/>
+<text x="77" y="780" class="cardtitle">STEMMA soil</text>
+<text x="77" y="833" class="small">I²C seesaw</text>
+<text x="77" y="857" class="small">address 0x36</text>
+<text x="77" y="881" class="small">Capacitance counts</text>
+<text x="77" y="905" class="small">(not an analog pin)</text>
+<rect x="1670" y="210" width="380" height="660" rx="22" fill="#f7fbf8" stroke="#7ab58b" stroke-width="3" stroke-dasharray="9 6"/>
+<text x="1690" y="250" class="section">Optional Cockpit UI</text>
+<text x="1690" y="279" class="small">Separate services on the same Pi</text>
+<rect x="1693" y="322" width="334" height="150" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1710 322 H2010 Q2027 322 2027 339 V377 H1693 V339 Q1693 322 1710 322" fill="#def2e4"/>
+<text x="1713" y="358" class="cardtitle">Authenticated browsers</text>
+<text x="1713" y="411" class="small">Home LAN (HTTPS, port 9090)</text>
+<text x="1713" y="437" class="small">Tailscale remote access (optional)</text>
+<text x="1713" y="463" class="small">Viewer account; not public</text>
+<rect x="1693" y="510" width="334" height="147" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1710 510 H2010 Q2027 510 2027 527 V565 H1693 V527 Q1693 510 1710 510" fill="#def2e4"/>
+<text x="1713" y="546" class="cardtitle">Cockpit web page</text>
+<text x="1713" y="599" class="small">Read-only UI, no controls</text>
+<text x="1713" y="626" class="small">Shows status, latest values,</text>
+<text x="1713" y="653" class="small">history, logs and soak results</text>
+<rect x="1693" y="695" width="334" height="141" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1710 695 H2010 Q2027 695 2027 712 V750 H1693 V712 Q1693 695 1710 695" fill="#def2e4"/>
+<text x="1713" y="731" class="cardtitle">Sandboxed exporter</text>
+<text x="1713" y="784" class="small">plant-monitor-view@.service</text>
+<text x="1713" y="809" class="small">Reads logs / storage / reports</text>
+<text x="1713" y="834" class="small">Writes snapshot.json (RAM)</text>
+<rect x="1670" y="928" width="380" height="203" rx="17" fill="#fff" stroke="#a9bfcd" stroke-width="2" />
+<path d="M1687 928 H2033 Q2050 928 2050 945 V983 H1670 V945 Q1670 928 1687 928" fill="#f7dfef"/>
+<text x="1690" y="964" class="cardtitle">Soak / evaluation tools</text>
+<text x="1690" y="1017" class="small">Recorder: raw monitoring evidence</text>
+<text x="1690" y="1043" class="small">Reports: gaps and fault recovery</text>
+<text x="1690" y="1069" class="small">Scripts: latency, CPU, RSS, storage</text>
+<text x="1690" y="1095" class="small">Read/test tools, not always-on</text>
+<text x="1690" y="1121" class="small">components of the product</text>
+<path class="arrow" d="M242 606 H350"/>
+<path class="arrow" d="M242 826 H350"/>
+<text x="278" y="593" class="micro">I²C</text>
+<text x="278" y="814" class="micro">I²C</text>
+<path class="arrow" d="M617 677 H647 V736 H673"/>
+<path class="arrow" d="M617 876 H648 V793 H673"/>
+<path class="arrow" d="M836 767 H882"/>
+<text x="700" y="676" class="micro">wire v1</text>
+<path class="arrow" d="M1173 670 H1223"/>
+<path class="arrow" d="M1225 753 H1176"/>
+<text x="1183" y="657" class="micro">calls</text>
+<text x="1182" y="740" class="micro">result</text>
+<path class="arrow" d="M1150 849 V911 H1232"/>
+<text x="1152" y="888" class="micro">log records</text>
+<path class="arrow" d="M1433 1014 V1036"/>
+<path class="arrow" d="M984 850 V976 H708 V999"/>
+<text x="766" y="965" class="micro">events / advice</text>
+<path class="supervise" d="M850 507 V543 H485 V595"/>
+<path class="supervise" d="M920 507 V558 H650 V773 H510 V797"/>
+<path class="supervise" d="M1050 507 V601"/>
+<text x="762" y="540" class="micro">monitors / restarts</text>
+<path class="arrow" d="M1858 472 V508"/>
+<path class="arrow" d="M1858 694 V659"/>
+<path class="read" d="M1594 1083 H1648 V776 H1691"/>
+<text x="1680" y="894" class="micro">Exporter reads on-Pi files;</text>
+<text x="1680" y="916" class="micro">no control of core service</text>
+<path class="read" d="M1595 1086 H1667"/>
+<rect x="45" y="1148" width="1993" height="72" rx="15" fill="#eef4f8" stroke="#d6e3ed" stroke-width="1" />
+<text x="67" y="1177" class="small">SOLID ARROWS: sensor data, calls or file writes     DASHED: child supervision     DOTTED: read-only access</text>
+<text x="67" y="1200" class="small">Scope: as-built core and optional PR #41 interface. Cockpit runs separately; the plant monitor stays fully functional with networking disconnected.</text>
+</svg>
