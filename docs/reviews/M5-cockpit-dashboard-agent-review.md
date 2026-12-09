@@ -433,3 +433,26 @@ The README and `docs/design.md` now record both as relayed. The `soil_relative_m
 - Jesse's remaining browser items and Michael's LAN browser check;
 - the Tailscale policy owner;
 - Michael's written confirmation and his re-review.
+
+## Round 10 addendum: Pi page redeploy of `4d1f5e3` (2026-12-08, as Jesse reported it)
+
+The agent did not see the log; these are Jesse's reported results.
+
+- **`pm-pr41-page-4d1f5e3.sh`:** 0 failures, exit 0. The script's exit status covers all of its phases:
+  - checkout moved from `06c487b` with the exporter and unit identical;
+  - page replaced only after it matched `06c487b`, then verified;
+  - exporter not restarted (same invocation, no restarts), and snapshots kept updating;
+  - preservation, access times first.
+- **Soak checksums:** all 10 soak manifest entries matched.
+- **Browser, Jesse over Tailscale as the viewer account:** after a refresh, "the updated page works as expected". Together with his earlier observations (storage table: 21,127 records, `bad=0`, exit 0; soil row: `925 raw_counts · relative moisture %: Calibration needed`), this confirms the page loads and works for the viewer over Tailscale.
+- **Still pending, because not specifically confirmed:**
+  - the certificate fingerprint comparison;
+  - the browser console free of errors;
+  - the product unit state shown;
+  - the light row (lux and band);
+  - the STALE "from an earlier boot" labels and banners;
+  - the latest-failed rows;
+  - the exporter-stop banner;
+  - a refused product-account login.
+- **Michael's LAN browser check:** pending; it must come from him.
+- **Also still pending:** the logs of `pm-pr41-readings.sh` and `pm-pr41-page.sh` (their deployments are in place by inference), the measured values from the retest log, which tailnet's policy covers the Pi, Michael's written confirmation of his relayed agreements, and his re-review.

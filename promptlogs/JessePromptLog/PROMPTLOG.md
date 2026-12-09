@@ -409,3 +409,6 @@ bug that you caught.
     - #41 merges cleanly with the new `main`.
   - **Final consistency review:** 1 blocker (a browser step expecting UNKNOWN), 4 should-fix items and 2 nits, all fixed.
   - **Pending:** the page redeploy, browser checks, Michael's confirmation and his review.
+- **Page redeploy and Tailscale browser check (2026-12-08):**
+  - **Reported by Jesse:** the `4d1f5e3` page deployment passed (0 failures, exit 0); the exporter was not restarted; snapshots kept updating; all 10 soak checksums matched; the updated page works as expected for the viewer over Tailscale.
+  - **Recorded as reported;** browser items he didn't name stay pending, and Michael's LAN results must come from him.
