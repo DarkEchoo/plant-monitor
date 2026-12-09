@@ -1253,6 +1253,8 @@ static void test_advice_lines(void)
                     "soil_trend=UNKNOWN soil_trend_counts_per_hour=none "
                     "soil_last_wall_ns=none soil_clock_untrusted=none "));
     assert(has(log, " light_last_wall_ns=none light_clock_untrusted=none "));
+    assert(has(log, " soil_moisture_estimate_pct=none "
+                    "soil_moisture_band=none soil_moisture_refs=provisional "));
 
     /* Readings: light every 10 s and three soil readings of 850. */
     for (i = 1; i <= 6; i++) {
@@ -1283,6 +1285,14 @@ static void test_advice_lines(void)
                         "soil_median_counts=850 soil_readings_used=3 ") != NULL);
     assert(strstr(line, " soil_air_ref_counts=322 "
                         "soil_moist_ref_counts=850 ") != NULL);
+    /* The provisional estimate: (850 - 300) x 100 / 700 = 78.6 -> 79. */
+    assert(strstr(line, " soil_moisture_estimate_pct=79 "
+                        "soil_moisture_band=MOIST "
+                        "soil_moisture_refs=provisional "
+                        "soil_estimate_dry_ref_counts=300 "
+                        "soil_estimate_wet_ref_counts=1000 ") != NULL);
+    assert(strstr(line, " soil_moisture_note=\"Estimate: moist, or "
+                        "recently watered.") != NULL);
     assert(strstr(line, " uncalibrated=light_target,soil_dry_threshold ")
            != NULL);
     assert(strstr(line, "not a sign of overwatering") != NULL);

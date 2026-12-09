@@ -767,6 +767,7 @@ static hub_status log_advice(hub *h, const char *trigger)
     char low_days[24];
     char light_wall[24];
     char soil_wall[24];
+    char moisture_pct[24];
     char buf[ADVICE_CAP];
 
     if (!h->analysis_ok) {
@@ -808,7 +809,11 @@ static hub_status log_advice(hub *h, const char *trigger)
         " soil_trend_counts_per_hour=%s soil_last_wall_ns=%s"
         " soil_clock_untrusted=%s soil_ignored=%" PRIu64
         " soil_air_ref_counts=%" PRIu32 " soil_moist_ref_counts=%" PRIu32
-        " light_note=\"%s\" soil_note=\"%s\" trend_note=\"%s\"",
+        " soil_moisture_estimate_pct=%s soil_moisture_band=%s"
+        " soil_moisture_refs=%s soil_estimate_dry_ref_counts=%" PRIu32
+        " soil_estimate_wet_ref_counts=%" PRIu32
+        " light_note=\"%s\" soil_note=\"%s\" soil_moisture_note=\"%s\""
+        " trend_note=\"%s\"",
         trigger, plant_advice_name(r.advice), uncalibrated_list(&r),
         plant_sensor_status_name(r.light_status),
         plant_light_verdict_name(r.light), r.light_mlx_hours_24h,
@@ -826,8 +831,15 @@ static hub_status log_advice(hub *h, const char *trigger)
         opt_wall(soil_wall, sizeof soil_wall, &h->analysis.soil),
         opt_untrusted(&h->analysis.soil), ignored(&h->analysis.soil),
         c->soil_air_ref_counts, c->soil_moist_ref_counts,
+        opt_u64(moisture_pct, sizeof moisture_pct, r.soil_moisture_have,
+                r.soil_moisture_estimate_pct),
+        r.soil_moisture_have ? plant_moisture_band_name(r.soil_moisture_band)
+                             : "none",
+        r.soil_estimate_refs_measured ? "measured" : "provisional",
+        c->soil_estimate_dry_ref_counts, c->soil_estimate_wet_ref_counts,
         plant_light_note(r.light),
         plant_soil_note(r.soil, r.soil_dry_threshold_set),
+        plant_moisture_note(r.soil_moisture_band),
         plant_trend_note(r.trend));
     return emit(h, "advice", 0, buf);
 }
