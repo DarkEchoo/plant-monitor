@@ -597,6 +597,11 @@
       <p>Automatic watering advice still needs its own dry-soil threshold, and the light advice needs a light target for the
       plant. Neither has been set yet, so the device gives no "needs water" instruction. The analysis starts empty whenever
       the hub starts, so a restart or reboot begins at <code>COLLECTING</code> again.</p>
+      <p><strong>Planned next (not built yet):</strong> we plan to use <strong>500 raw counts</strong> as the watering
+      threshold. A smoothed soil reading of 500 or less would then mean the plant needs water. The categories would change to
+      match: very dry under 400, needs water 400–500, and getting dry 501–749. The probe check stays first: a reading near the
+      sensor's value in air (352 counts or less) still gives <code>CHECK_SOIL_PROBE</code> instead of watering advice, because
+      the probe may be out of the soil.</p>
     </div>
 
     <h3>Every output is labeled</h3>
