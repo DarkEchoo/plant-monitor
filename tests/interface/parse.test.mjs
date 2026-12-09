@@ -8,6 +8,7 @@ import {
     bootRelation, failedText, soilInterpretation, lightTotal, adviceFreshness,
     LIGHT_BANDS, LIGHT_SATURATED_MLX, lightBand, relativeMoisture,
     unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
+    exporterStatus, unitActiveState,
 } from "../../interface/cockpit/plant-monitor/parse.js";
 
 const BOOT = "3e976986-3435-4727-9f3b-84d7a7cb484c";
@@ -281,4 +282,120 @@ test("light band: non-integer and non-finite values", () => {
     const band = v => lightBand({ valid: true, unit: "millilux", value: v });
     assert.equal(band(9999.5), "very dim");
     assert.equal(band(NaN), null);
+});
+
+test("process rows: a supervisor log still being replayed never shows a live state", () => {
+    // Partway through catch-up after an exporter restart: child_start and
+    // heartbeat_first are read, the later child_exit lines are not yet.
+    const sup = {
+        supervisor: { state: "running", pid: 4789 },
+        children: { hub: { starts: 1, state: "running" }, light: { starts: 2, state: "starting" },
+                    soil: { starts: 1, state: "degraded" } },
+    };
+    const logs = { supervisor: { catching_up: true } };
+    for (const unit of [true, false, null]) {
+        const rows = processRows(sup, logs, 0, unit);
+        for (const r of rows) {
+            assert.equal(r.state, "catching up", `${r.name} with unit=${unit}`);
+            assert.equal(r.kind, "unknown");
+        }
+        assert.equal(rows.find(r => r.name === "hub").logState, "running");
+        assert.equal(rows.find(r => r.name === "light").logState, "starting");
+    }
+});
+
+test("process rows: an inactive product unit overrides a live log state", () => {
+    // Log fully read but ends without exit lines (e.g. a killed supervisor).
+    const sup = { supervisor: { state: "running" },
+                  children: { hub: { starts: 1, state: "running" }, light: { starts: 1, state: "hung" },
+                              soil: { starts: 1, state: "exited" } } };
+    const logs = { supervisor: { catching_up: false } };
+    const off = processRows(sup, logs, 0, false);
+    for (const name of ["supervisor", "hub", "light"]) {
+        const r = off.find(x => x.name === name);
+        assert.equal(r.state, "not running", name);
+        assert.equal(r.kind, "stopped");
+    }
+    assert.equal(off.find(r => r.name === "hub").logState, "running");
+    assert.equal(off.find(r => r.name === "soil").state, "exited");   // not a live state: kept
+    // Unit active or unknown: the log state stands.
+    assert.equal(processRows(sup, logs, 0, true).find(r => r.name === "hub").state, "running");
+    assert.equal(processRows(sup, logs, 0, null).find(r => r.name === "hub").state, "running");
+    assert.equal(processRows(sup, logs, 0).find(r => r.name === "hub").logState, null);
+});
+
+test("unit active state: only inactive or failed counts as not running", () => {
+    assert.equal(unitActiveState({ active: "active" }), true);
+    assert.equal(unitActiveState({ active: "inactive" }), false);
+    assert.equal(unitActiveState({ active: "failed" }), false);
+    assert.equal(unitActiveState({ active: "activating" }), null);
+    assert.equal(unitActiveState(null), null);
+    assert.equal(unitActiveState(undefined), null);
+});
+
+test("exporter status: a missing snapshot file says the exporter is not running", () => {
+    const unknown = snapshotFreshness(undefined, 1000, 0);
+    // Page opened (or reloaded) while the exporter is stopped: no snapshot at all.
+    const none = exporterStatus(false, unknown, "snapshot file not found", true);
+    assert.equal(none.badge.text, "EXPORTER NOT RUNNING");
+    assert.match(none.banner, /not running/);
+    assert.match(none.banner, /Nothing on this page is current/);
+    assert.doesNotMatch(none.banner, /below/);
+    // Stopped while the page was open: the last snapshot is still shown.
+    const fresh = snapshotFreshness(0, 1000, 0);
+    const kept = exporterStatus(true, fresh, "snapshot file not found", true);
+    assert.equal(kept.badge.text, "EXPORTER NOT RUNNING");
+    assert.match(kept.banner, /last snapshot/);
+    assert.match(kept.banner, /STALE or UNKNOWN/);
+    // The missing file never reads as "checking".
+    for (const st of [none, kept]) assert.doesNotMatch(st.badge.text + st.banner, /CHECKING|Checking/);
+});
+
+test("exporter status: other read errors, stale, checking and current", () => {
+    const err = exporterStatus(true, snapshotFreshness(0, 1000, 0), "permission denied", false);
+    assert.equal(err.badge.text, "EXPORTER UNREADABLE");
+    assert.match(err.banner, /permission denied/);
+    const stale = exporterStatus(true, snapshotFreshness(0, SNAPSHOT_STALE_MS + 1, 0), null, false);
+    assert.equal(stale.badge.text, "EXPORTER STALE");
+    assert.match(stale.banner, /not updating/);
+    const checking = exporterStatus(true, snapshotFreshness(undefined, 1000, 0), null, false);
+    assert.equal(checking.badge.text, "CHECKING EXPORTER");
+    assert.match(checking.banner, /Checking/);
+    const loading = exporterStatus(false, snapshotFreshness(undefined, 0, null), null, false);
+    assert.equal(loading.banner, null);
+    const current = exporterStatus(true, snapshotFreshness(500, 1000, 0), null, false);
+    assert.equal(current.badge, null);
+    assert.equal(current.banner, null);
+});
+
+test("process rows: no live state while the exporter is not current", () => {
+    // Exporter stopped or stale, product unit still active: the old snapshot's
+    // "running" is not evidence of current liveness.
+    const sup = { supervisor: { state: "running" },
+                  children: { hub: { starts: 1, state: "running" }, light: { starts: 1, state: "degraded" },
+                              soil: { starts: 1, state: "exited" } } };
+    const logs = { supervisor: { catching_up: false } };
+    const rows = processRows(sup, logs, 0, true, false);
+    for (const name of ["supervisor", "hub", "light"]) {
+        const r = rows.find(x => x.name === name);
+        assert.equal(r.state, "unknown", name);
+        assert.equal(r.kind, "unknown");
+    }
+    assert.equal(rows.find(r => r.name === "light").logState, "degraded");
+    assert.equal(rows.find(r => r.name === "soil").state, "exited");
+    // An inactive unit still says "not running" when the exporter is down.
+    assert.equal(processRows(sup, logs, 0, false, false).find(r => r.name === "hub").state, "not running");
+    assert.equal(processRows(sup, logs, 0, true, true).find(r => r.name === "hub").state, "running");
+});
+
+test("process rows: the replayed state is the log's, not the page's 'stopped'", () => {
+    const sup = { supervisor: { state: "exited" }, children: { hub: { starts: 1, state: "running" } } };
+    const r = processRows(sup, { supervisor: { catching_up: true } }, 0, null, true).find(x => x.name === "hub");
+    assert.equal(r.state, "catching up");
+    assert.equal(r.logState, "running");
+});
+
+test("unit active state: a unit waiting to restart after a crash is not running", () => {
+    assert.equal(unitActiveState({ active: "activating", sub: "auto-restart" }), false);
+    assert.equal(unitActiveState({ active: "activating", sub: "start" }), null);
 });

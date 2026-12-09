@@ -504,3 +504,43 @@ The console check is **not clean**. Jesse reported two errors; the dashboard sti
 - **Unload:** Chromium-based browsers are phasing out `unload` handlers, and the browser blocks them in this document. The handlers then don't run when the page closes. Cockpit's channels still end when the WebSocket closes. The page's read-only behavior, its freshness rules and the CURRENT/STALE logic don't rely on `unload`.
 - **Font:** the shell falls back to another font. This is cosmetic only.
 - **Neither is a security problem.** No security policy is weakened to hide them: there is no `Permissions-Policy` override, and no package upgrade just to hide warnings.
+
+## Round 12: exporter-stop check on the Pi, and the three page findings (2026-12-08)
+
+**Jesse's report of `pm-pr41-final-check.sh`** (the agent did not see the log):
+- **Script:** exit 0; the exporter was restored.
+- **Preservation:** passed, with all 10 manifest entries matching.
+
+**Findings he reported:**
+1. **The script's "snapshot updating again" PASS was invalid.** It compared a `FileNotFoundError` traceback with seq 3. systemd deletes the runtime directory when the exporter stops, so the file was still missing right after the start, and a traceback "differs" from a number. That PASS is withdrawn. The exporter recovery is supported only by Jesse's observation that the page repopulated.
+   - **Fix:** in the private script, `read_seq` accepts only valid JSON with a non-negative integer `seq`. `wait_seq` waits up to 60 s for a first valid value, then up to 30 s for a strictly larger one.
+   - **Tested** with a missing file, a partial write, a string, a boolean, a valid value, a timeout, and a value that changes or appears.
+2. **After the restart, the page showed snapshot #7 and the product inactive/dead, while the process rows said running.**
+   - **Cause:** the exporter replays the supervisor log from the start over several ticks. Partway through, the replayed state is "running" (`child_start` and `heartbeat_first` have been read, but not the later `child_exit` lines). The snapshot already flags this as `logs.supervisor.catching_up`, but the page did not use the flag for process rows.
+   - **Fix (page only):**
+     - While the supervisor log is catching up, every process row shows "catching up", with the replayed state in brackets, and a note says the rows are history so far.
+     - When the product unit is inactive, failed or waiting to restart after a crash, a live log state (running, starting, degraded, hung) shows as "not running".
+     - While the exporter is not current, a live log state shows as "unknown".
+3. **While the exporter was stopped, the page showed UNKNOWN / CHECKING EXPORTER and "snapshot file not found", not the expected banner.**
+   - **Cause:** with the file gone and no snapshot in memory (for example, after a reload), the page had no banner for that case. The README's expectation was wrong.
+   - **Fix:** a missing snapshot file now shows "EXPORTER NOT RUNNING" and a banner saying the exporter is not running and nothing on the page is current. Other read errors show "EXPORTER UNREADABLE". The README step now matches.
+
+**Tests:** eight new Node tests cover catch-up, the unit override, unit states (including auto-restart), an exporter that is not current, the replayed log state, and the missing-file and other exporter statuses. Each rule was removed in turn in a scratch copy; the tests caught all seven removals.
+
+**Fresh-context focused review:** no blockers. Two should-fix items, both fixed:
+- process rows could still show a green "running" from an old snapshot while the exporter was down and the product unit active;
+- a crashed product unit waiting to restart (`activating/auto-restart`) still showed "running".
+
+Five nits, all fixed. A re-check was clean.
+
+**Results:** `make`, `make test`, the sandbox check, lint, Python 47/47 and Node 36/36 all pass.
+
+**Not changed:** the exporter, its unit, the product and the soak evidence. The `catching_up` flag already existed and has Python tests.
+
+**Still observed (unchanged):** the `unload` permissions-policy warnings and the 404 for the shell's font. The package-ownership output of step 0 has not been pasted, so it isn't verified yet.
+
+**Still unconfirmed:**
+- the certificate fingerprint comparison (pressing Enter at the pause is not evidence of it);
+- the refused `plantmonitor` login (not reported).
+
+**Michael:** his LAN observations, written confirmation and re-review are pending.

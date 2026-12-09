@@ -11,6 +11,7 @@ import {
     labelBadge, bootRelation, readingFreshness, storageStage, sameReading,
     formatReading, failedText, soilInterpretation, lightTotal, adviceFreshness,
     lightBand, relativeMoisture, formatAge, formatBytes, snapshotFreshness, processRows,
+    exporterStatus, unitActiveState,
     displayedFreshness, formatWallNs, observeSeq, ageNs,
     filterLines, unitObjectPath, timelineText, LOG_VIEW_MAX,
 } from "./parse.js";
@@ -24,6 +25,7 @@ const state = {
     snapshot: null,
     seen: { firstReadMs: null, lastSeq: null, lastChangeMs: null },
     readError: null,
+    snapshotMissing: false,
     inFlight: false,
     unit: null,
     unitError: null,
@@ -79,7 +81,8 @@ function readSnapshot() {
     cockpit.file(SNAPSHOT_PATH, { syntax: JSON, max_read_size: SNAPSHOT_MAX_BYTES })
         .read()
         .then(content => {
-            state.readError = content === null ? "snapshot file not found (is plant-monitor-view running?)" : null;
+            state.snapshotMissing = content === null;
+            state.readError = content === null ? "snapshot file not found" : null;
             if (content !== null) {
                 state.seen = observeSeq(state.seen, content.seq, Date.now());
                 state.snapshot = content;
@@ -88,6 +91,7 @@ function readSnapshot() {
             render();
         })
         .catch(err => {
+            state.snapshotMissing = false;
             state.readError = (err && (err.message || err.problem)) || String(err);
             state.inFlight = false;
             render();
@@ -129,9 +133,9 @@ function renderHeader(s) {
     const label = labelBadge(s && s.label);
     const parts = [badge(label)];
     parts.push(el("span", "pm-meta", ` snapshot #${s ? s.seq : "—"} · updated ${formatAge(fresh.ageS)} ago `));
-    if (fresh.state === "STALE") parts.push(badge("EXPORTER STALE", "stale"));
-    if (fresh.state === "UNKNOWN") parts.push(badge("CHECKING EXPORTER", "unknown"));
-    if (state.readError) parts.push(el("span", "pm-error", " " + state.readError));
+    const exp = exporterStatus(!!s, fresh, state.readError, state.snapshotMissing);
+    if (exp.badge) parts.push(badge(exp.badge.text, exp.badge.kind));
+    if (state.readError && !state.snapshotMissing) parts.push(el("span", "pm-error", " " + state.readError));
     const u = state.unit;
     const unitText = u ? `${u.name}: ${u.active}/${u.sub}, ${u.file}, systemd restarts ${u.restarts}`
         : (state.unitError ? `unit status unavailable: ${state.unitError}` : "unit status: loading");
@@ -146,26 +150,31 @@ function renderHeader(s) {
     if (supState === "exited" || (u && u.active && u.active !== "active"))
         banners.push(el("div", "pm-banner pm-banner-stopped",
             "plant-monitor is not running. This page shows the last completed run; its readings are marked STALE (or UNKNOWN when their time or boot cannot be determined)."));
-    const ef = exporterFreshness();
-    if (s && (ef.state === "STALE" || state.readError))
-        banners.push(el("div", "pm-banner pm-banner-stopped",
-            "The exporter is not updating the snapshot. Nothing below is current; readings are shown as STALE or UNKNOWN."));
-    else if (s && ef.state === "UNKNOWN")
-        banners.push(el("div", "pm-banner pm-banner-stopped",
-            "Checking that the exporter is updating (a few seconds). Until then no reading is shown as CURRENT."));
+    if (exp.banner)
+        banners.push(el("div", "pm-banner pm-banner-stopped", exp.banner));
     section("pm-banners", ...banners);
+}
+
+/* stateCell: the shown state, with the replayed log state beside it. */
+function stateCell(r) {
+    const cell = el("span");
+    cell.append(badge(r.state, r.kind), el("span", "pm-mono", ` (${r.state === "catching up" ? "log so far" : "log says"}: ${r.logState})`));
+    return cell;
 }
 
 /* renderProcesses: supervisor, hub and both captures. */
 function renderProcesses(s) {
     const sup = s.logs.supervisor ? s.logs.supervisor.state : {};
-    const rows = processRows(sup, s.logs, s.system.mono_ns).map(r => [
-        r.name, badge(r.state, r.state), r.pid, r.restarts, r.hangs, r.degraded,
+    const rows = processRows(sup, s.logs, s.system.mono_ns, unitActiveState(state.unit),
+        exporterFreshness().state === "CURRENT" && !state.readError).map(r => [
+        r.name, r.logState ? stateCell(r) : badge(r.state, r.kind), r.pid, r.restarts, r.hangs, r.degraded,
         r.lastExit ? `${r.lastExit.signal ? "signal " + r.lastExit.signal : "status " + r.lastExit.exit_status} (${r.lastExit.end})` : "—",
         formatAge(r.lastLineAgeS),
     ]);
     const status = sup && sup.status_line;
+    const replaying = s.logs.supervisor && s.logs.supervisor.catching_up;
     const note = el("p", "pm-note",
+        (replaying ? "The exporter is still replaying the supervisor log from the start: these rows are history so far, not current process states. " : "") +
         "Per-child heartbeat age is not logged. 'Last log line' is the age of that program's newest line; " +
         (status ? `supervisor status: running=${status.running} restarts=${status.restarts} hangs=${status.hangs} degraded=${status.degraded}` : "no supervisor status line yet"));
     section("pm-processes", table(["Process", "State", "PID", "Restarts", "Hangs", "Degraded", "Last exit", "Last log line"], rows), note);

@@ -426,3 +426,14 @@ bug that you caught.
     - a 404 for `shell/assets/fonts/RedHatText/RedHatTextVF.woff2` (`shell.min.css:1`);
     - the dashboard renders and updates.
   - **Recorded as not clean.** Our page has no unload handler and no font URL, so both errors come from installed Cockpit files. Package attribution on the Pi is pending a read-only check, and no policy was weakened.
+- **Exporter-stop check findings (2026-12-08):**
+  - **Reported by Jesse:**
+    - the final-check script exited 0, restored the exporter, and preservation passed (10/10);
+    - but its "snapshot updating" PASS compared a traceback with seq 3;
+    - after the restart, the process rows said running while the log was still being replayed;
+    - while stopped, the page showed UNKNOWN / CHECKING EXPORTER and "snapshot file not found", with no banner.
+  - **Fixed, with tests:**
+    - the private script's check (valid JSON, integer seq, strictly increasing);
+    - page only: catching-up, unit and exporter-not-current labels for process rows, and an "exporter not running" banner for a missing snapshot.
+  - **Unchanged:** the exporter and unit; the product and soak evidence untouched.
+  - **Still unconfirmed:** the certificate (not inferred from pressing Enter) and the refused login.

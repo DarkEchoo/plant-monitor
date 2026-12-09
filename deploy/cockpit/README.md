@@ -72,6 +72,8 @@ plant-monitor-view@<user>.service (sandboxed, no login, same user as the product
   - The data label is never guessed. It is LIVE, SIMULATED, MIXED or UNKNOWN from the lines themselves, and a banner appears for SIMULATED or MIXED data.
   - Ages use `mono_ns` only, and only when the boot IDs match. A reading is stale after 2× its interval (20 s for light, 120 s for soil).
   - Ages are measured against the snapshot's clock. If the exporter stops updating (no new snapshot for 15 s, or a read error), no reading is shown as CURRENT: each one becomes STALE or UNKNOWN, and a banner says so.
+  - **Process rows** come from the supervisor log, so they are history: while that log is still being replayed after an exporter start they show "catching up (log so far: …)". When the product unit is inactive, failed or waiting to restart after a crash, a live log state (running, starting, degraded, hung) shows as "not running"; while the exporter is not current, it shows as "unknown".
+  - If the snapshot file is missing (the exporter is stopped: systemd removes its runtime directory), the page says the exporter is not running instead of "checking".
   - **accepted** means a hub `accepted` line (arrived through the socket). **stored** means a later `store_sync` covers it, after `fdatasync`. `storage-dump` is shown separately.
   - When the product is not running, a banner says the page shows the last completed run. That run's readings show as STALE: by age within the same boot, or "from an earlier boot" once the Pi has rebooted (the boot IDs differ). They are UNKNOWN only when their time or boot cannot be determined.
 - **Known gaps:**
@@ -343,9 +345,17 @@ Each numbered step is a change to the Pi unless it says read-only.
    - the "not running" banner shows, both readings are STALE, restarts show
      light=1, and `storage-dump` shows 21,127 records with `bad=0`;
    - stopping the exporter (`sudo systemctl stop plant-monitor-view@<product-user>.service`)
-     brings up the "exporter is not updating" banner within about 15 s and
-     no reading shows CURRENT (the soak readings are already STALE and stay
-     STALE; start it again afterwards);
+     removes its snapshot file (systemd deletes the runtime directory), so
+     within one poll the header shows EXPORTER NOT RUNNING and a banner says
+     the exporter is not running and nothing on the page is current. If the
+     page still holds an earlier snapshot, its readings stay STALE or turn
+     UNKNOWN; none shows CURRENT. Start it again afterwards;
+   - just after the exporter starts, it replays the logs from the start over
+     several ticks. Until it has read the whole supervisor log, the process
+     rows show "catching up (log so far: …)", never a live state. With the
+     product unit inactive, failed or waiting to restart after a crash, a
+     log state such as running shows as "not running", and while the
+     exporter is not current it shows as "unknown";
    - from a device on the Pi's local network, `https://<pi-lan-ip>:9090` shows the Cockpit login and the page works as the viewer;
    - logging in to Cockpit as the product account is refused (it is in `/etc/cockpit/disallowed-users`);
    - `ss -ltn` shows port 9090 on exactly `127.0.0.1`, the Tailscale IP and the Pi's LAN IP.

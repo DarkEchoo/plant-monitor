@@ -293,6 +293,30 @@ export function snapshotFreshness(lastChangeMs, nowMs, firstReadMs) {
 }
 
 /*
+ * exporterStatus: the header badge and banner for the exporter. A missing
+ * snapshot file means the exporter is not running (systemd removes its
+ * runtime directory when it stops); it never reads as "checking".
+ */
+export function exporterStatus(hasSnapshot, fresh, readError, missing) {
+    const tail = hasSnapshot
+        ? " The values below are from its last snapshot and are shown as STALE or UNKNOWN."
+        : "";
+    if (missing)
+        return { badge: { text: "EXPORTER NOT RUNNING", kind: "stale" },
+                 banner: "The exporter is not running: its snapshot file is gone (it is removed when plant-monitor-view stops). Nothing on this page is current." + tail };
+    if (readError)
+        return { badge: { text: "EXPORTER UNREADABLE", kind: "stale" },
+                 banner: `The exporter's snapshot cannot be read (${readError}). Nothing on this page is current.` + tail };
+    if (fresh.state === "STALE")
+        return { badge: { text: "EXPORTER STALE", kind: "stale" },
+                 banner: hasSnapshot ? "The exporter is not updating the snapshot. Nothing below is current; readings are shown as STALE or UNKNOWN." : null };
+    if (fresh.state === "UNKNOWN")
+        return { badge: { text: "CHECKING EXPORTER", kind: "unknown" },
+                 banner: hasSnapshot ? "Checking that the exporter is updating (a few seconds). Until then no reading is shown as CURRENT." : null };
+    return { badge: null, banner: null };
+}
+
+/*
  * observeSeq: page state after one snapshot read. Only a change of `seq`
  * after the first read sets lastChangeMs.
  */
@@ -302,16 +326,55 @@ export function observeSeq(st, seq, nowMs) {
     return { ...st, lastSeq: seq, lastChangeMs: nowMs };
 }
 
+/* Log states that would mean the process is alive right now. */
+const LIVE_PROCESS_STATES = new Set(["running", "starting", "degraded", "hung"]);
+
+/*
+ * unitActiveState: true if the product unit is active, false if it is
+ * inactive, failed or waiting to restart after a crash (auto-restart),
+ * null when unknown or changing (no override then).
+ */
+export function unitActiveState(unit) {
+    if (!unit || typeof unit.active !== "string") return null;
+    if (unit.sub === "auto-restart") return false;   // crashed, waiting to restart
+    if (unit.active === "active") return true;
+    if (unit.active === "inactive" || unit.active === "failed") return false;
+    return null;
+}
+
+/*
+ * liveness: the shown state of one process row. A state replayed from a
+ * supervisor log that is still being caught up is history, never current
+ * liveness; an inactive product unit overrides any live log state; and a
+ * live log state is "unknown" while the exporter is not current. logState
+ * is the log's own state (before the page's "stopped").
+ */
+function liveness(shown, logState, catchingUp, unitActive, exporterCurrent) {
+    if (catchingUp)
+        return { state: "catching up", kind: "unknown", logState };
+    if (LIVE_PROCESS_STATES.has(shown)) {
+        if (unitActive === false)
+            return { state: "not running", kind: "stopped", logState };
+        if (!exporterCurrent)
+            return { state: "unknown", kind: "unknown", logState };
+    }
+    return { state: shown, kind: shown, logState: null };
+}
+
 /*
  * processRows: one row for the supervisor or a child, from the
- * supervisor-log state. "Stopped" when the supervisor exited.
+ * supervisor-log state. "Stopped" when the supervisor exited; "catching up"
+ * while the supervisor log is being replayed; "not running" when the
+ * product unit is not running but the log ends in a live state; "unknown"
+ * for a live log state while the exporter is not current.
  */
-export function processRows(supervisorState, logs, nowMonoNs) {
+export function processRows(supervisorState, logs, nowMonoNs, unitActive = null, exporterCurrent = true) {
+    const catchingUp = !!(logs && logs.supervisor && logs.supervisor.catching_up);
     const sup = (supervisorState && supervisorState.supervisor) || {};
     const children = (supervisorState && supervisorState.children) || {};
     const rows = [{
         name: "supervisor",
-        state: sup.state || "unknown",
+        ...liveness(sup.state || "unknown", sup.state || "unknown", catchingUp, unitActive, exporterCurrent),
         pid: sup.pid ?? null,
         restarts: null,
         hangs: null,
@@ -325,7 +388,7 @@ export function processRows(supervisorState, logs, nowMonoNs) {
             state = "stopped";
         rows.push({
             name,
-            state,
+            ...liveness(state, c.state || "unknown", catchingUp, unitActive, exporterCurrent),
             pid: c.pid ?? null,
             restarts: typeof c.starts === "number" ? Math.max(0, c.starts - 1) : null,
             hangs: c.hangs ?? null,
