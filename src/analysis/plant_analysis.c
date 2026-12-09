@@ -37,8 +37,13 @@ void plant_analysis_default_config(plant_analysis_config *cfg)
     /* Two such medians differ by noise alone by up to about
      * 3 x 18 x sqrt 2 = 75 counts. */
     cfg->soil_trend_min_change_counts = 75;
-    /* Not measured: no dry point and no plant, so nothing is guessed. */
-    cfg->soil_dry_threshold_set = 0;
+    /* Team decision, 2026-12-09: water at or below 500 counts. Not a
+     * measured dry-soil point (plant_analysis.h). It lies between the
+     * NEAR_AIR bound (352) and the moist band (795), as config_ok
+     * requires, so a probe in air still gives CHECK_SOIL_PROBE. */
+    cfg->soil_dry_threshold_set = 1;
+    cfg->soil_dry_threshold_counts = PLANT_SOIL_DRY_THRESHOLD_COUNTS;
+    /* No plant chosen, so no light target. */
     cfg->light_target_set = 0;
     /* PROVISIONAL, not measured: the moisture estimate's ends, chosen by
      * the team on 2026-12-08 as reference values, not measured dry or wet
@@ -758,12 +763,10 @@ const char *plant_moisture_note(plant_moisture_band b)
     case PLANT_MOISTURE_NONE:
         return "";
     case PLANT_MOISTURE_VERY_DRY:
-        return "Estimate: very dry (provisional, not a watering "
-               "instruction). If the soil was not left to dry, check the "
-               "probe.";
+        return "Estimate: very dry (approximate). If the soil was not "
+               "left to dry, check the probe.";
     case PLANT_MOISTURE_NEEDS_WATER:
-        return "Estimate: needs water (provisional, not a watering "
-               "instruction).";
+        return "Estimate: needs water (approximate).";
     case PLANT_MOISTURE_GETTING_DRY:
         return "Estimate: getting dry.";
     case PLANT_MOISTURE_HEALTHY_DAMP:

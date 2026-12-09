@@ -31,9 +31,11 @@ runs in it.
   torn end, and refuses damage a torn write cannot explain.
 - **Analysis and advice.** The hub logs one `advice` line every 60 s: light
   exposure over the last 24 complete hours, a smoothed soil value, a soil
-  trend (drying or rising), and one advice code. A provisional soil-moisture
-  percentage is shown for reading only. It is not a calibration and gives no
-  watering instruction (see "Limits" below).
+  trend (drying or rising), and one advice code. When the smoothed soil
+  value is 500 raw counts or less, the advice is to water the plant, unless
+  it reads like air (the probe may be out of the soil). An approximate
+  soil-moisture percentage is also shown for reading only (see "Limits"
+  below).
 - **Supervision.** `plant-supervisor` starts the hub and both captures. Each
   one sends it a heartbeat every 10 s. A process that crashes, sends no first
   heartbeat within 60 s, or goes 30 s without one, is restarted with
@@ -187,13 +189,17 @@ grep 'event=advice' /var/lib/plant-monitor/run/hub.log | tail -n 1
 summary records=… bad=0 sequence_breaks=0 … result=PASS`). For a complete
 check, run it after stopping the service.
 
-This version has no light target or dry-soil threshold (there is no setting
-for them), so the advice starts as `NO_DATA`, is `COLLECTING` until the
-readings cover 80% of a full 24 hours (about 19 to 20 hours), and is then
-`UNCALIBRATED`. The `uncalibrated=` field names what is missing. The analysis
+This version has a dry-soil threshold of 500 raw counts, and no light
+target (there is no setting for one). When the smoothed soil value (the
+median of the last 5 readings) is 500 or less, the advice is `WATER`. At
+352 or less, the value is close to the probe's reading in air, so the
+advice is `CHECK_SOIL_PROBE` instead of `WATER`. Otherwise the advice starts
+as `NO_DATA`, is `COLLECTING` until the readings cover 80% of a full 24
+hours (about 19 to 20 hours), and is then `UNCALIBRATED`. The
+`uncalibrated=` field names what is missing (`light_target`). The analysis
 starts empty whenever the hub starts, so a restart or reboot starts
-`COLLECTING` again. If a sensor is not working, the advice is `SOIL_ONLY`,
-`LIGHT_ONLY` or `CHECK_SOIL_PROBE` instead.
+`COLLECTING` again. If a sensor is not working, the advice is `SOIL_ONLY` or
+`LIGHT_ONLY` instead.
 
 ### Simulated demo (no hardware)
 
@@ -288,10 +294,13 @@ are not in git (`tools/eval/README.md`).
 
 ## Limits
 
-- **The advice is not calibrated.** No plant light target has been chosen,
-  and dry soil was never measured, so the device gives no "needs water"
-  instruction. The soil-moisture percentage uses provisional ends (300 and
-  1,000 raw counts) that the team chose without measuring dry and wet soil.
+- **The advice is only partly calibrated.** No plant light target has been
+  chosen, so light is reported but not judged. The watering threshold (500
+  raw counts) and the soil-moisture percentage's ends (300 and 1,000) were
+  chosen by the team from our sensor's readings in air (about 322) and in
+  freshly watered soil (about 850) and from published readings of the same
+  sensor. Completely dry soil was never measured, so both are approximate.
+  The `WATER` advice has not been run on the Pi with real dry soil.
 - **Not built:** storage-file rotation, the 32 MiB storage cap and 30-day
   deletion. The hub writes one storage file, which grows by about 0.46 MiB a
   day with no limit, and the text logs also grow. A larger log makes the hub

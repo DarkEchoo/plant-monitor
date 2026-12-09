@@ -21,20 +21,25 @@
  *   with at least PLANT_SOIL_MIN_READINGS of them. Single soil readings
  *   spread by about +-30 counts (SD) in moist soil, so no decision is
  *   made from one reading.
- * - Soil state: compared only with references that were measured
+ * - Soil state: compared with the references that were measured
  *   (docs/reviews/M4-sensor-calibration-results.md): air about 322 raw
  *   counts and moist soil about 850. 850 is the moist reference, not a
- *   sign of overwatering. There is no measured dry point, so the dry
- *   threshold starts unset and no DRY state or watering instruction is
- *   ever produced without it.
+ *   sign of overwatering. The dry threshold is PLANT_SOIL_DRY_THRESHOLD_
+ *   COUNTS (500), chosen by the team on 2026-12-09 from the same
+ *   references as the moisture estimate, not from a measured dry-soil
+ *   point: a median at or below it is DRY, which gives watering advice.
+ *   NEAR_AIR (air + 30 = 352 or less) is checked first, so a probe out of
+ *   the soil gives CHECK_SOIL_PROBE, never a watering instruction.
  * - Moisture estimate (PROVISIONAL): the same median on a straight line
  *   from soil_estimate_dry_ref_counts (0%) to soil_estimate_wet_ref_counts
  *   (100%), rounded and clamped, with a descriptive band from the
  *   PLANT_MOISTURE_*_MIN_COUNTS bounds. The defaults, 300 and 1000, and
  *   the bands were chosen by the team on 2026-12-08 without a dry-soil
- *   measurement; they are not a calibration. The estimate is reported
- *   only: it sets no soil state, no dry threshold and no advice, so a
- *   band is never a watering instruction or a sign of overwatering.
+ *   measurement; they are not a calibration. On 2026-12-09 the
+ *   NEEDS_WATER band was aligned with the dry threshold (400-500). The
+ *   estimate is reported only: it sets no soil state and no advice. The
+ *   soil state alone decides DRY and WATER, and a high band is never a
+ *   sign of overwatering.
  * - Soil trend: a 10-minute history of full 5-reading medians; the
  *   median now (also from 5 readings) against the newest one 1 h to
  *   80 min older. A change counts only when it is at least the noise
@@ -85,13 +90,22 @@
  * SOIL_CAPACITANCE_MAX_VALID_COUNTS (checked in src/hub/hub.c). */
 #define PLANT_SOIL_MAX_VALID_COUNTS UINT32_C(4095)
 
+/* The default dry-soil threshold in raw counts: a soil median at or
+ * below it is DRY (watering advice). Chosen by the team on 2026-12-09
+ * from the air and freshly watered references and the moisture
+ * estimate's scale; not a measured dry-soil point. */
+#define PLANT_SOIL_DRY_THRESHOLD_COUNTS 500u
+
 /* Moisture estimate bands, on the soil median in raw counts (provisional,
- * chosen 2026-12-08, not measured). Each runs up to the next one's
- * minimum; below NEEDS_WATER is VERY_DRY. They are fixed counts, not
- * derived from the estimate's ends: changing those ends does not move
- * them, so they need their own review once soil is measured. */
+ * chosen 2026-12-08, not measured; NEEDS_WATER aligned with the dry
+ * threshold on 2026-12-09). Each runs up to the next one's minimum;
+ * below NEEDS_WATER is VERY_DRY. They are fixed counts, not derived from
+ * the estimate's ends: changing those ends does not move them, so they
+ * need their own review once soil is measured. GETTING_DRY starts just
+ * above the default dry threshold, so with the default settings
+ * NEEDS_WATER (and VERY_DRY above the NEAR_AIR bound) is exactly DRY. */
 #define PLANT_MOISTURE_NEEDS_WATER_MIN_COUNTS 400u
-#define PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS 600u
+#define PLANT_MOISTURE_GETTING_DRY_MIN_COUNTS (PLANT_SOIL_DRY_THRESHOLD_COUNTS + 1u)
 #define PLANT_MOISTURE_HEALTHY_DAMP_MIN_COUNTS 750u
 #define PLANT_MOISTURE_MOIST_MIN_COUNTS 850u
 #define PLANT_MOISTURE_VERY_WET_MIN_COUNTS 950u
@@ -113,7 +127,7 @@ typedef struct {
     uint32_t soil_near_air_margin_counts;    /* NEAR_AIR: <= air + this */
     uint32_t soil_moist_band_counts;         /* AT_MOIST_REF: >= moist - this */
     uint32_t soil_trend_min_change_counts;   /* a trend beyond noise */
-    int soil_dry_threshold_set;              /* 0: not calibrated */
+    int soil_dry_threshold_set;              /* default 1 (500 counts) */
     uint32_t soil_dry_threshold_counts;      /* DRY: median <= this */
     uint32_t soil_estimate_dry_ref_counts;   /* estimate 0%: provisional 300 */
     uint32_t soil_estimate_wet_ref_counts;   /* estimate 100%: provisional 1000 */
@@ -144,7 +158,7 @@ typedef enum {
     PLANT_SOIL_UNAVAILABLE = 0,      /* the soil sensor is not OK */
     PLANT_SOIL_COLLECTING,           /* under 3 recent valid readings */
     PLANT_SOIL_NEAR_AIR,             /* probe out, or very dry soil */
-    PLANT_SOIL_DRY,                  /* only with a dry threshold set */
+    PLANT_SOIL_DRY,                  /* at or below the dry threshold */
     PLANT_SOIL_BELOW_MOIST_REF,
     PLANT_SOIL_AT_MOIST_REF
 } plant_soil_state;
@@ -159,8 +173,8 @@ typedef enum {
 typedef enum {
     PLANT_MOISTURE_NONE = 0,         /* no soil median */
     PLANT_MOISTURE_VERY_DRY,         /* under 400 */
-    PLANT_MOISTURE_NEEDS_WATER,      /* 400-599 */
-    PLANT_MOISTURE_GETTING_DRY,      /* 600-749 */
+    PLANT_MOISTURE_NEEDS_WATER,      /* 400-500 */
+    PLANT_MOISTURE_GETTING_DRY,      /* 501-749 */
     PLANT_MOISTURE_HEALTHY_DAMP,     /* 750-849 */
     PLANT_MOISTURE_MOIST,            /* 850-949: moist or recently watered */
     PLANT_MOISTURE_VERY_WET          /* 950 and up: check the soil */
@@ -258,7 +272,8 @@ typedef struct {
     int soil_estimate_refs_measured;
 } plant_analysis_result;
 
-/* plant_analysis_default_config: the measured references; nothing guessed. */
+/* plant_analysis_default_config: the measured references, the team's
+ * dry threshold (500) and the provisional estimate ends; no light target. */
 void plant_analysis_default_config(plant_analysis_config *cfg);
 
 /*
@@ -307,8 +322,10 @@ plant_analysis_status plant_analysis_evaluate(plant_analysis *pa,
  * 11. soil UNAVAILABLE                      -> LIGHT_ONLY
  * 12. light INSUFFICIENT_DATA or soil COLLECTING -> COLLECTING
  * 13. anything else needs a setting that is not set -> UNCALIBRATED
- * DRY needs a dry threshold, so with none set only rules without it
- * can match. Moist soil is never a reason to water.
+ * DRY needs a dry threshold (set by default; a config may unset it), so
+ * with none set only rules without it can match. NEAR_AIR comes before
+ * DRY, so a probe out of the soil is never a reason to water, and moist
+ * soil is never a reason to water.
  */
 plant_advice plant_analysis_combine(plant_light_verdict light,
                                     plant_soil_state soil,
