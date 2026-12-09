@@ -600,10 +600,13 @@
       and the soil condition categories: very dry (under 400), needs water (400–500), getting dry (501–749), healthy and damp
       (750–849), moist (850–949) and very wet (950 and up).</p>
       <p><strong>Watering advice.</strong> From the same references we chose <strong>500 raw counts</strong> as the
-      dry-soil threshold. When the smoothed soil reading is 500 or less, the advice is <code>WATER</code>. The probe check
-      comes first: a reading near the sensor's value in air (352 counts or less) gives <code>CHECK_SOIL_PROBE</code> instead,
-      because the probe may be out of the soil. So with these settings the "needs water" category matches the
-      <code>WATER</code> advice.</p>
+      dry-soil threshold. The probe check comes first, so the smoothed soil reading gives:</p>
+      <ul>
+        <li><strong>400–500:</strong> the "needs water" category (<code>NEEDS_WATER</code>), and the advice is <code>WATER</code>.</li>
+        <li><strong>353–399:</strong> the "very dry" category (<code>VERY_DRY</code>), and the advice is also <code>WATER</code>.</li>
+        <li><strong>352 or less:</strong> <code>CHECK_SOIL_PROBE</code> instead of watering advice, because a reading this close
+        to the sensor's value in air (about 322) may mean the probe is out of the soil.</li>
+      </ul>
       <p>We have not measured completely dry soil ourselves yet, so the percentage and the threshold are useful
       approximations, not exact measurements. There is no hysteresis: while the soil dries slowly through about 480 to 520
       counts, the advice can switch between <code>WATER</code> and the other codes from one minute to the next. The light
