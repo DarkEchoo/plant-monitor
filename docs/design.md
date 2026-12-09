@@ -1,6 +1,38 @@
-# Design document outline (M2)
+# Design document (M5, final)
 
-This is an outline, not a completed design document.
+This is the final design of the plant monitor as built, tested and
+evaluated at M5. It started as the M2 outline. Measured results are in
+`EVALUATION.md`, and `docs/codebase.md` maps the design to the code. A few
+parts are still planned and are marked as not built: file rotation, the
+32 MiB cap and 30-day deletion (see "Storage and data"), and the optional
+LAN interface. The two TODOs below (how the LAN interface reads from the
+hub, and numerical evaluation targets) are still open.
+
+## Changes since M2
+
+The last M2 version is from 2026-10-26 (PR #5). Since then:
+
+* **M4, hub and IPC (2026-11-30 to 12-02):** added "Hub and IPC": one hub
+  as the single writer over a Unix-domain socket, the wire v1 message
+  contract, processing stages, loss classes, where readings wait, the
+  planned shutdown, and text-log rules. Added the heartbeat message format,
+  the sample-to-storage latency definition, and the measured 4,096-byte
+  `SO_SNDBUF` request.
+* **M4, storage and soak tools (2026-12-02 to 12-03):** extended
+  "Recovery" with what counts as damage, the cases recovery refuses, and
+  syncing even when nothing is removed. Added the plan for the 48-hour
+  test, with the soak recorder and report.
+* **M4, analysis (2026-12-03):** added "Analysis as built": soil
+  smoothing, state and trend, 24-hour light exposure, sensor status, and
+  the advice table.
+* **M4, supervisor (2026-12-03 to 12-04):** hub heartbeats to
+  `plant-supervisor`, the slow-disk risk, and the systemd unit running
+  every child with heartbeats.
+* **M5 (2026-12-08):** dropped the "proposed" and "to be confirmed"
+  wording for the parts that are built and tested, and corrected
+  statements that were out of date. Kept `--store-dir` as a legacy testing
+  option instead of removing it. Replaced the M2 outline heading with
+  this opening.
 
 ## Architecture
 
