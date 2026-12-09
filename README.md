@@ -1,5 +1,10 @@
 # Plant Monitor
 
+> **[How It Works website →](https://darkechoo.github.io/plant-monitor/)**
+> Our public documentation site: interactive UML diagrams you can zoom and
+> move around, the system architecture, and plain explanations of how the
+> plant monitor works, from a sensor reading to stored data and advice.
+
 A Raspberry Pi device that measures the light and the soil moisture of one
 plant, all day, and turns both into one piece of plant-care advice. It helps
 answer two questions: is the plant getting enough light where it is, and does
@@ -8,8 +13,9 @@ its soil need water?
 This is Jesse and Michael's CS-370 term project, at its final (TP3)
 submission. The system is built, tested on the Raspberry Pi with both live
 sensors, and evaluated (`EVALUATION.md`). The evaluation ran tag `v0.1.0`;
-`main` has changed since, mostly documentation and the provisional
-soil-moisture estimate (see "Results"). The product works
+`main` has changed since: the approximate soil-moisture estimate, `WATER`
+advice from a 500-count dry-soil threshold, the optional Cockpit dashboard,
+and documentation (see "Results"). The product works
 fully offline: it makes no network calls, and no AI model or cloud service
 runs in it.
 
@@ -243,32 +249,44 @@ has not been tested. To keep the service from starting at boot:
 
 ## Optional: Cockpit dashboard
 
-A read-only web page in [Cockpit](https://cockpit-project.org/) that shows
-the processes, the latest readings with their labels and ages, recovery
-events and logs. It cannot change anything. A sandboxed exporter
-(`plant-monitor-view@.service`) reads the monitor's logs and runs
-`storage-dump`, and the page reads the exporter's snapshot.
+A read-only web page in [Cockpit](https://cockpit-project.org/), on the Pi,
+for authenticated users. After logging in, it shows the live state of the
+monitor: the processes, the latest light and soil readings with their
+labels and ages, the latest advice code, recovery events and logs. It
+cannot change anything. A sandboxed exporter (`plant-monitor-view@.service`)
+reads the monitor's logs and runs `storage-dump` every 5 minutes, and the
+page reads the exporter's snapshot, which is refreshed every 5 s.
+
+The dashboard and the [How It Works website](https://darkechoo.github.io/plant-monitor/)
+are different things. The dashboard shows the live readings of one Pi and
+needs a login. The website is public documentation (`docs/index.html`,
+served by GitHub Pages) and shows no live data.
 
 - **Not part of the product.** The monitor runs the same with the dashboard
   absent, stopped or broken, and with networking disconnected. The product
   unit is unchanged.
-- **Status:** proposed in PR #41 (`cockpit-dashboard` branch), where changes
-  have been requested. It is **not merged into `main`**, so its files are
-  not in this branch. Its setup, tests (`make interface-test`) and Pi
-  validation are in `deploy/cockpit/README.md` on that branch.
-- **Access, as proposed in PR #41:** Cockpit listens on loopback, the team's
-  Tailscale address and, optionally, the Pi's private LAN address. Tailscale
-  would be a team exception for this dashboard only, recorded in
-  `CLAUDE.md` when #41 merges. It is not instructor approval, and there is
-  no public exposure. The page also reads the product unit's status over
-  D-Bus.
+- **Status:** built and merged (PR #41). Its setup, tests
+  (`make interface-test`) and Pi validation are in
+  `deploy/cockpit/README.md`.
+- **Access:** Cockpit's login page, on port 9090 over HTTPS, listens on
+  loopback, the team's Tailscale address and, optionally, the Pi's private
+  LAN address. Only the read-only viewer account can log in. Tailscale is a
+  team exception for this dashboard only, recorded in `CLAUDE.md`; it is
+  not instructor approval, and there is no public exposure. The page also
+  reads the product unit's status over D-Bus.
+- **Not shown yet:** the soil-moisture percentage. Some of the page's help
+  text was written before PR #49 and still says there is no dry threshold;
+  the advice code it shows (for example `WATER`) comes from the hub and is
+  current.
 
 ## Results
 
 From `EVALUATION.md` (Raspberry Pi 3 B+, custom kernel, live sensors, tag
-`v0.1.0`). The provisional soil-moisture estimate was added after these runs,
-so it was unit-tested on the Pi but is not in them. To rerun exactly what was
-evaluated, use `git checkout v0.1.0`.
+`v0.1.0`). The soil-moisture estimate and the `WATER` advice were added after
+these runs, so they were unit-tested on the Pi but are not in them. The
+Cockpit dashboard was also added later; its own Pi checks are in
+`deploy/cockpit/README.md`. To rerun exactly what was evaluated, use
+`git checkout v0.1.0`.
 
 - **Soak:** the installed service ran about 50 h without a reboot. In the
   official 48-hour window no process restarted, and every reading the hub
@@ -311,7 +329,7 @@ are not in git (`tools/eval/README.md`).
   deletion. The hub writes one storage file, which grows by about 0.46 MiB a
   day with no limit, and the text logs also grow. A larger log makes the hub
   start more slowly (8.8 s at 1,000,000 records; the first heartbeat must
-  come within 60 s). The optional dashboard is not on `main` (see above).
+  come within 60 s).
 - **Not tested:** an unplugged sensor on the Pi, a real power loss, and
   running for weeks. `EVALUATION.md`, section 6, lists every limit.
 
@@ -321,6 +339,10 @@ are not in git (`tools/eval/README.md`).
   analysis, supervisor, soak tools; each header is its module's contract
 - `tests/` - automated tests (`make test`)
 - `deploy/systemd/` - the systemd unit, and how to install and test it
+- `deploy/cockpit/`, `interface/` - the optional read-only Cockpit dashboard
+  and its sandboxed exporter
+- `docs/index.html`, `docs/diagrams/` - the How It Works website (GitHub
+  Pages) and its UML diagrams
 - `docs/design.md` - the final design, with a changelog since M2
 - `docs/codebase.md` - code guide: programs, interfaces, tests, and how to
   make a change
