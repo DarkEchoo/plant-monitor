@@ -219,6 +219,44 @@ export function relativeMoisture(advice) {
     return { text: `${v}% relative moisture (hub analysis; not volumetric water content)`, fromHub: true };
 }
 
+/*
+ * SOIL_BANDS: the descriptive soil bands the hub's analysis can write as
+ * soil_moisture_band (plant_moisture_band_name in
+ * src/analysis/plant_analysis.c), driest first. The page only recognises
+ * these names; the hub alone chooses the band from its median.
+ */
+export const SOIL_BANDS = Object.freeze([
+    "VERY_DRY", "NEEDS_WATER", "GETTING_DRY", "HEALTHY_DAMP", "MOIST", "VERY_WET",
+]);
+
+/*
+ * soilBand: the hub analysis's descriptive soil band and the raw median
+ * it came from, as { text, fromHub } (fromHub: the text comes from the
+ * advice line, so it must carry that line's label and freshness). Nothing
+ * is computed here. A hub that writes no soil_moisture_band (older than
+ * PR #44) gets "not reported"; "none" means no median yet; any other
+ * value outside SOIL_BANDS is shown as unreadable, not guessed. The raw
+ * median always goes beside the band. The band is ALWAYS called
+ * provisional: its limits are fixed team-chosen counts
+ * (PLANT_MOISTURE_*_MIN_COUNTS), and soil_moisture_refs describes only the
+ * percentage estimate's ends (soil_estimate_refs_measured in the hub), so
+ * "measured" there does not make the band limits measured.
+ */
+export function soilBand(advice) {
+    if (!advice) return { text: "no advice line yet", fromHub: false };
+    const b = advice.soil_moisture_band;
+    if (b === undefined || b === null || b === "")
+        return { text: "not reported by this hub version", fromHub: false };
+    if (b === "none") return { text: "none yet (the hub has no soil median)", fromHub: true };
+    if (!SOIL_BANDS.includes(b))
+        return { text: `hub value unreadable (${String(b).slice(0, 16)})`, fromHub: true };
+    const m = String(advice.soil_median_counts);
+    const median = /^(0|[1-9][0-9]{0,3})$/.test(m) && Number(m) <= 4095
+        ? `${m} raw counts` : `unreadable (${m.slice(0, 16)})`;
+    return { text: `${b} (hub median ${median}; provisional reference band, not a calibration of this soil)`,
+        fromHub: true };
+}
+
 /* lightTotal: the hub's 24-hour light total in lux-hours, or null. */
 export function lightTotal(advice) {
     if (!advice || !present(advice.light_mlx_hours_24h)) return null;

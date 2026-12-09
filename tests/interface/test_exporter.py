@@ -493,6 +493,32 @@ class HubStageTest(unittest.TestCase):
         pmv.take_hub(d, "hub_start", "SIMULATED", {"mono_ns": "30"})
         self.assertNotIn("accepted", d)
 
+    def test_advice_band_passes_through_with_its_label(self):
+        """test_advice_band_passes_through_with_its_label: the exporter
+        copies the hub's soil band, median and provenance as written,
+        computes nothing, keeps the line's label and time, and drops the
+        advice when the hub restarts."""
+        line = ("SIMULATED proc=hub event=advice mono_ns=120000000000"
+                " trigger=timer advice=WATER uncalibrated=light_target,"
+                "soil_dry_threshold soil_status=OK soil=DRY"
+                " soil_median_counts=500 soil_readings_used=5"
+                " soil_moisture_estimate_pct=29"
+                " soil_moisture_band=NEEDS_WATER"
+                " soil_moisture_refs=provisional"
+                ' soil_moisture_note="Estimate: needs water (approximate)."')
+        label, f = pmv.parse_line(line)
+        d = {}
+        pmv.take_hub(d, f["event"], pmv.label_class(label), f)
+        adv = d["advice"]
+        self.assertEqual(adv["label"], "SIMULATED")
+        self.assertEqual(adv["mono_ns"], "120000000000")
+        self.assertEqual(adv["soil_moisture_band"], "NEEDS_WATER")
+        self.assertEqual(adv["soil_median_counts"], "500")
+        self.assertEqual(adv["soil_moisture_refs"], "provisional")
+        self.assertNotIn("soil_relative_moisture_pct", adv)
+        pmv.take_hub(d, "hub_start", "SIMULATED", {"mono_ns": "130"})
+        self.assertNotIn("advice", d)
+
 
 class ReReviewTest(unittest.TestCase):
     """ReReviewTest: regressions for Michael's re-review of 6b77224."""

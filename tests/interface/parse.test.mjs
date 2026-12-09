@@ -7,7 +7,7 @@ import {
     formatReading, formatAge, snapshotFreshness, processRows, filterLines,
     bootRelation, failedText, soilInterpretation, lightTotal, adviceFreshness,
     LIGHT_BANDS, LIGHT_SATURATED_MLX, lightBand, relativeMoisture,
-    unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
+    SOIL_BANDS, soilBand, unitObjectPath, displayedFreshness, formatWallNs, observeSeq, LOG_VIEW_MAX, SNAPSHOT_STALE_MS,
     exporterStatus, unitActiveState,
 } from "../../interface/cockpit/plant-monitor/parse.js";
 
@@ -276,6 +276,64 @@ test("relative moisture: calibration needed unless the hub provides it", () => {
         assert.equal(r.fromHub, true, bad);   // shown with the advice's label and freshness
         assert.equal(r.text, `hub value unreadable (${bad})`);
     }
+});
+
+test("soil band: the hub's band beside its raw median, never computed here", () => {
+    assert.deepEqual(SOIL_BANDS,
+        ["VERY_DRY", "NEEDS_WATER", "GETTING_DRY", "HEALTHY_DAMP", "MOIST", "VERY_WET"]);
+    const adv = (band, median, refs = "provisional") => ({ soil_moisture_band: band,
+        soil_median_counts: median, soil_moisture_refs: refs });
+    // the hub's own edges (tests/test_analysis.c, test_moisture_estimate):
+    // the page repeats whatever band the hub chose, beside the median
+    for (const [band, median] of [["VERY_DRY", "0"], ["VERY_DRY", "399"], ["NEEDS_WATER", "400"],
+        ["NEEDS_WATER", "500"], ["GETTING_DRY", "501"], ["GETTING_DRY", "749"],
+        ["HEALTHY_DAMP", "750"], ["HEALTHY_DAMP", "849"], ["MOIST", "850"], ["MOIST", "949"],
+        ["VERY_WET", "950"], ["VERY_WET", "4095"]])
+        assert.deepEqual(soilBand(adv(band, median)), { fromHub: true,
+            text: `${band} (hub median ${median} raw counts; provisional reference band, not a calibration of this soil)` });
+    // soil_moisture_refs is about the percentage's ends, not the band
+    // limits: the band stays provisional whatever it says
+    for (const refs of ["measured", null, "guessed"])
+        assert.equal(soilBand(adv("MOIST", "881", refs)).text,
+            "MOIST (hub median 881 raw counts; provisional reference band, not a calibration of this soil)",
+            String(refs));
+});
+
+test("soil band: absent, none and invalid input", () => {
+    assert.deepEqual(soilBand(null), { text: "no advice line yet", fromHub: false });
+    assert.deepEqual(soilBand(undefined), { text: "no advice line yet", fromHub: false });
+    // the Pi's v0.1.0 hub writes no band: never derived from the median here
+    const old = { soil: "AT_MOIST_REF", soil_median_counts: "881",
+        soil_air_ref_counts: "322", soil_moist_ref_counts: "850" };
+    for (const b of [undefined, null, ""])
+        assert.deepEqual(soilBand({ ...old, soil_moisture_band: b }),
+            { text: "not reported by this hub version", fromHub: false });
+    assert.deepEqual(soilBand({ soil_moisture_band: "none", soil_median_counts: "none" }),
+        { text: "none yet (the hub has no soil median)", fromHub: true });
+    // names the hub never writes, other spellings and markup are not guessed
+    for (const bad of ["NONE", "UNKNOWN", "very_dry", "Moist", "DRY", " MOIST", "<b>WET</b>", "0"])
+        assert.deepEqual(soilBand({ soil_moisture_band: bad, soil_median_counts: "881" }),
+            { text: `hub value unreadable (${bad})`, fromHub: true }, bad);
+    assert.equal(soilBand({ soil_moisture_band: "X".repeat(40) }).text,
+        `hub value unreadable (${"X".repeat(16)})`);
+    // a known band with a median the hub could not have written
+    for (const m of ["none", "4096", "-1", "01", "12.5", "1e3", "", undefined, "99999"])
+        assert.equal(soilBand({ soil_moisture_band: "MOIST", soil_median_counts: m,
+            soil_moisture_refs: "provisional" }).text,
+            `MOIST (hub median unreadable (${String(m).slice(0, 16)}); provisional reference band, not a calibration of this soil)`, String(m));
+});
+
+test("soil band: historical advice stays historical", () => {
+    // the band comes from the advice line, so the page shows it with that
+    // line's label and freshness (fromHub), and an earlier boot is STALE
+    const adv = { label: "SIMULATED", mono_ns: String(100 * S), soil_moisture_band: "MOIST",
+        soil_median_counts: "881", soil_moisture_refs: "provisional" };
+    const ok = { state: "CURRENT" };
+    assert.equal(soilBand(adv).fromHub, true);
+    assert.equal(labelBadge(adv.label), "SIMULATED");
+    assert.equal(adviceFreshness(adv, "earlier", 150 * S, ok, null).state, "STALE");
+    assert.equal(adviceFreshness(adv, "same", 221 * S, ok, null).state, "STALE");
+    assert.equal(adviceFreshness(adv, "same", 150 * S, ok, null).state, "CURRENT");
 });
 
 test("light band: non-integer and non-finite values", () => {
