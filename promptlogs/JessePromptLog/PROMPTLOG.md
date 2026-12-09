@@ -288,6 +288,184 @@ bug that you caught.
     - Desktop measurement, 10 runs each: hub first gave 0 dropped first readings; captures first gave 2 per run. All runs stopped the hub last.
     - Checks: see the review record.
 
+## Episode: read-only Cockpit page, a revised plan and two review blockers (M5), 2026-12-06
+
+- **Prompts (summarized):**
+  - Plan a private, read-only monitoring dashboard reachable through Tailscale.
+  - Then the correction: a custom Cockpit page like my other Cockpit managers. It must reuse the logs and `storage-dump`, have no controls, label LIVE/SIMULATED, stale/current and accepted/stored, and bound polling and log reads.
+  - Inspect the Pi over SSH, read-only.
+  - Verify that the exporter's sandbox really blocks writes and signals.
+  - After Michael approved: implement it within the isolated, read-only scope, and record the Tailscale exception.
+- **Revised plan:**
+  - The first plan was a standalone web dashboard; I replaced it with a Cockpit page.
+  - The first sandbox in the plan relied on running as the product's user with read-only mounts. My sandbox test showed that a same-user process could still `flock` `hub.lock`, connect to `hub.sock` and deliver a fake reading, and send `SIGSTOP`. The plan was corrected (`PrivatePIDs`, a syscall filter, `PrivateNetwork`) before any code was written.
+- **My decisions:**
+  - Tailscale-only access is recorded as a team exception to the "LAN-only" wording, **not** as instructor approval (`docs/design.md`, `deploy/cockpit/README.md`).
+  - The completed soak is shown with its readings labelled STALE until a fresh run is separately authorized.
+  - Nothing on the Pi changes until the PR is reviewed.
+- **Pi inspection (read-only):**
+  - No Cockpit installed; the product unit is disabled; logs are 0700/0600; `~/plant-monitor` is clean at `v0.1.0`.
+  - The soak logs were copied with `noatime` and verified against the #39 manifest. The copies stay outside Git.
+- **Fresh-context review:**
+  - It found 2 blockers that I had missed:
+    - readings stayed CURRENT when the exporter died;
+    - an empty `tailscale ip` in the install step would have opened Cockpit on every interface.
+  - It also found 10 should-fix items. All are fixed or documented, with regression tests: `docs/reviews/M5-cockpit-dashboard-agent-review.md`.
+- **Agent mistakes during the work, caught by tests:**
+  - an exporter write line the read-only lint did not accept;
+  - test expectations with the wrong field order.
+
+  In both cases the test was right or was corrected; no check was weakened.
+- **Results (WSL):** `make interface-test` (lint, Python 23/23, Node 14/14), `sandbox_check.sh` OK, `systemd-analyze verify` OK, `make` and `make test` exit 0.
+- **Pending on the Pi:** the `MODE=system` sandbox check, the page in a browser, heartbeat and catch-up timing, and the installation. All need Michael's review first.
+- **Transcripts:** the raw session and reviewer transcripts are kept unedited in a private folder outside the repository, as before.
+- **Michael's review of #41 (2026-12-07, `208d518`, changes requested):**
+  - **Prompt (summarized):** address each requested change with tests, preserve the frozen product, permissions and evidence, record the results, push to the branch, and ask Michael for a re-review without approving our own PR.
+  - **What he found that the agent review had missed:**
+    - the "dead exporter" fix still trusted the first snapshot a newly opened page read;
+    - `storage-dump` blocked snapshot writes for up to 60 s.
+
+    Both are fixed with regression tests, and a mutant of each fix fails its test.
+  - **Also done:**
+    - abandoned dumps are tracked and reaped, with at most one;
+    - `STORAGE_DUMP=` lets the Pi sandbox check use the unit's exact binary;
+    - the soak-reader error paths are logged.
+  - **His decision, left open:** whether he confirms the Tailscale exception, and whether it goes into `CLAUDE.md` or to the instructor. The docs now say his confirmation is pending; `CLAUDE.md` is not edited.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 2.
+- **Pi sandbox check found a test gap (2026-12-07):**
+  - **What happened:** the Pi's system manager (systemd 257) refused `RestrictAddressFamilies=none` as a transient property, and the old check still printed OK.
+  - **Prompts (summarized):** investigate why, verify the supported way to enforce the setting, update the unit and test consistently without weakening isolation, explain which restriction actually blocked sockets, and give a reviewed commit with retest commands. No deployment, and no changes to the product or evidence.
+  - **A correction from Jesse:** he rejected my first diagnostic command (nested quoting, unguarded paths). I rewrote it with guarded paths, a check that `XDG_RUNTIME_DIR` is owned by this user, a probe in its own file, and a cleanup limited to that one unit.
+  - **Decisions:**
+    - keep the documented `none` in the unit, and test with real temporary unit files instead of `systemd-run -p`;
+    - do not use the undocumented two-line allow/deny spelling;
+    - verify by behaviour (EAFNOSUPPORT), because `systemctl show` cannot tell `none` from no restriction.
+  - **Fresh-context review:** no blockers; 3 should-fix items about interruption, unrelated verify warnings and path safety, all fixed and tested (interrupt runs leave nothing behind).
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 3.
+- **Pi rerun and preservation check (2026-12-07):**
+  - **Prompts (summarized):** guide the read-only preservation check one step at a time, as a saved script that reports every failure explicitly and never rewrites the baseline; identify the `run-*` units without stopping anything; record the results on #41 and request Michael's re-review; no installation or deployment.
+  - **Results, as Jesse reported them:** the `MODE=system` sandbox check passed at `6cef52f`; the preservation script ended `RESULT: 0 failed check(s)`, exit 0; the 5 `run-*` units are mounts under `/run`, with no `run-*` services or sandbox units.
+  - **Mistakes I made and corrected:**
+    - I labelled the `run-*` count "transient units", but the pattern matches mounts too. The label is corrected in the script, on #41 and in the review record.
+    - Several of my step 4 command blocks reached Jesse broken (a cut-off start, an unmatched brace). Jesse asked for a saved, `bash -n`-checked script instead.
+    - I dated round 3 a day late; it is corrected to 2026-12-07.
+  - **Not done:** I did not see the raw Pi logs, and the record says so. Cockpit is not installed.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 4.
+- **Michael's re-review of #41 (2026-12-08 UTC, `6b77224`, changes requested):**
+  - **Prompt (summarized):** fix the shallow copy in `DumpWorker.view()` with a regression test that fails on the old code; make `note_error` thread-safe with a small lock held outside I/O, and test it; record Michael's agreed Tailscale exception in the README, `design.md` and `CLAUDE.md`; run the tests and a focused fresh-context review; prepare the browser and timing checks before merge as an isolated PR deployment; no merge, and no claim that the Pi checks are done.
+  - **Mistakes I made and corrected:**
+    - my first race test passed on the old code (the GIL hides the race), so it could not prove the lock. The rewritten test lines up two threads and fails without the lock;
+    - a stray no-op command stopped my first edit;
+    - I ran the local exporter with a storage interval below its minimum.
+  - **Fresh-context review:** no blockers. It found 6 should-fix problems, mostly ways the new timing tool or README could falsely pass, and all are fixed, with negative tests for a pause, a broken dump and a restart.
+  - **Correction of an earlier plan:** the browser and timing checks were planned for after merge. Michael requires them before merge, so the README now describes an isolated, runtime-only PR deployment.
+  - **Not done:** nothing has been installed on the Pi or run there for this round.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 5.
+- **Failed Pi timing run at `416f1b6` (2026-12-08):**
+  - **Prompts (summarized):**
+    - investigate the snapshot stalls and the dump timeout read-only first, without weakening the 15 s freshness requirement or raising timeouts;
+    - measure memory honestly on a kernel with `cgroup_disable=memory`, with no kernel change or reboot;
+    - stop only the exporter and check preservation;
+    - record the failure on #41, fix with regression tests and review, and give a consolidated retest;
+    - no merge, and the product is not started.
+  - **Findings:**
+    - catch-up was bounded by bytes, not time;
+    - under the 5% CPU limit that made ticks outlast 15 s on a slower CPU, and a dump started during catch-up missed its deadline;
+    - my timing check had a false PASS: it judged the dump only by the last snapshot;
+    - `MemoryMax=` isn't enforced on the Pi.
+  - **Mistakes and corrections:**
+    - an early code comment said the dump failure was "seen on the Pi" when only the desktop emulation had shown it; corrected;
+    - Jesse rejected my first mutation runner (a shared folder deleted unguarded, and `grep` deciding the result). The rewrite uses a fresh `mktemp -d` per run, guarded cleanup, `pipefail`, a timeout, and unittest's exit status.
+  - **Fresh-context review:** two passes. One blocker (a missing log could block dumps forever) and five other problems, all fixed.
+  - **Not done:** the Pi retest. No measured Pi values are recorded, because only summaries were pasted.
+  - Details: `docs/reviews/M5-cockpit-dashboard-agent-review.md`, round 6.
+- **Local-network access (2026-12-08):**
+  - **Prompt (summarized):** let Michael reach Cockpit on his local network, keep Tailscale access, push and merge, usable on the Pi right away.
+  - **Decision (Jesse):** the Pi is on Michael's network; the whole LAN may reach the Cockpit login.
+  - **Change:** an optional `zz-lan.conf` listener (the name must sort after `listen.conf`, whose empty `ListenStream=` would otherwise wipe it) and `plantmonitor` in `/etc/cockpit/disallowed-users`. No port forwarding; still no wildcard listener.
+  - **Not done by the agent:** the merge. `CLAUDE.md` requires Michael's approval, and his review requests changes; he is asked to agree to the LAN change and merge.
+- **Retest and LAN setup (2026-12-08):**
+  - **Reported by Jesse:** the retest of `d374039` passed; the LAN setup passed; preservation passed after it.
+  - **Not available:** raw logs were not pasted, so no measured values are recorded.
+  - **Agent:** added an inspect-first mode, a typed restart confirmation, no repeated steps and exact rollback to `pm-pr41-lan.sh`. Documented that memory is measured but not cgroup-enforced, and that the exporter unit is runtime-only.
+  - **Pending:** browser checks (Jesse over Tailscale, Michael over the LAN) and Michael's re-review; not merged.
+- **Readable readings (2026-12-08):**
+  - **Request:** lux and soil counts with only the existing calibrated interpretation; latest valid apart from latest failed; historical data never shown as current; proposal first, then tests, desktop emulation, a brief Pi check, and preservation.
+  - **Mistakes and corrections:**
+    - a ×1000 error in the lux-hours conversion, caught by the new test;
+    - deleted one emulation's output before reading it; reran with the output kept.
+  - **Fresh-context review:** two passes; 3 should-fix items and 3 nits fixed.
+  - **Not done:** the Pi deployment and the browser checks.
+  - Details: review record, round 8.
+- **Brightness bands and soil calibration (2026-12-08):**
+  - **Request:** readable light bands, and a relative moisture % only from measured dry and wet references; proposal first.
+  - **Agent findings:** no suitable soil references exist anywhere, so the page shows "Calibration needed". A future percentage is to come from Michael's hub analysis; the page only displays it. Bands are sourced from the Wikipedia "Lux" reference table.
+  - **Review:** two passes; 2 should-fix items and 4 nits fixed.
+  - **Not done:** the Pi deployment and the browser checks.
+- **Finishing #41 (2026-12-08):**
+  - **Prompt (summarized):** record Michael's relayed agreements (authenticated LAN and Tailscale access, product offline-capable; no soil % until calibrated); check #41 and #42; finish the review and deployment checks from existing evidence; no merge.
+  - **Found:**
+    - #42 was already merged by Michael after he dismissed our changes-requested review, citing "Jesse approves merge, via discord". Jesse says he did not approve the unseen revision. This is recorded, and nothing was changed on `main`.
+    - #41 merges cleanly with the new `main`.
+  - **Final consistency review:** 1 blocker (a browser step expecting UNKNOWN), 4 should-fix items and 2 nits, all fixed.
+  - **Pending:** the page redeploy, browser checks, Michael's confirmation and his review.
+- **Page redeploy and Tailscale browser check (2026-12-08):**
+  - **Reported by Jesse:** the `4d1f5e3` page deployment passed (0 failures, exit 0); the exporter was not restarted; snapshots kept updating; all 10 soak checksums matched; the updated page works as expected for the viewer over Tailscale.
+  - **Recorded as reported;** browser items he didn't name stay pending, and Michael's LAN results must come from him.
+- **Browser observations, Tailscale (2026-12-08):**
+  - **Reported by Jesse:**
+    - the page loads; product inactive and disabled, with the "not running" banner;
+    - light 644.167 lux, band "moderate"; soil 925 raw_counts, "Calibration needed";
+    - both readings STALE at 1 d 22 h, with no earlier-boot label (same boot);
+    - failed rows "none in this run"; snapshot #8754 fresh; the historical label shown.
+  - **Unchecked, by his statement:** the certificate, console errors, a refused `plantmonitor` login, the exporter-stop banner.
+  - **Recorded as reported.** The first paste was an unfilled template, so nothing was recorded from it.
+- **Browser console (2026-12-08):**
+  - **Reported by Jesse:**
+    - repeated "Permissions policy violation: unload is not allowed in this document" (`cockpit.js:6`, `shell.js:104`);
+    - a 404 for `shell/assets/fonts/RedHatText/RedHatTextVF.woff2` (`shell.min.css:1`);
+    - the dashboard renders and updates.
+  - **Recorded as not clean.** Our page has no unload handler and no font URL, so both errors come from installed Cockpit files. Package attribution on the Pi is pending a read-only check, and no policy was weakened.
+- **Exporter-stop check findings (2026-12-08):**
+  - **Reported by Jesse:**
+    - the final-check script exited 0, restored the exporter, and preservation passed (10/10);
+    - but its "snapshot updating" PASS compared a traceback with seq 3;
+    - after the restart, the process rows said running while the log was still being replayed;
+    - while stopped, the page showed UNKNOWN / CHECKING EXPORTER and "snapshot file not found", with no banner.
+  - **Fixed, with tests:**
+    - the private script's check (valid JSON, integer seq, strictly increasing);
+    - page only: catching-up, unit and exporter-not-current labels for process rows, and an "exporter not running" banner for a missing snapshot.
+  - **Unchanged:** the exporter and unit; the product and soak evidence untouched.
+  - **Still unconfirmed:** the certificate (not inferred from pressing Enter) and the refused login.
+- **Final checks (2026-12-08):**
+  - **Reported by Jesse:**
+    - the certificate matched; the `plantmonitor` login was refused (`pam_listfile`);
+    - after the `5b56de5` redeploy, the page showed STALE readings, exited process rows and a fresh snapshot;
+    - in a manual exporter stop, the banner appeared and cleared and the catch-up rows were labeled as history (no times measured; the script log says the structured step was skipped);
+    - final preservation: 0 failures, exit 0.
+  - **Recorded as reported.** Jesse's side is complete; the console warnings and access-policy limits remain; Michael's results are pending.
+- **Evidence reconciliation (2026-12-08):**
+  - **Prompt (summarized):** reconcile the PR checklist with the evidence; then record three full Pi logs Jesse had supplied elsewhere (readings deploy, retest values, console package attribution). Fix the outdated README status. Keep the console not clean, and leave the tailnet policy and all of Michael's items pending.
+  - **My mistake:** my first reconciliation listed those three logs as missing; my evidence inventory was incomplete. The logs are not on this machine, so I recorded Jesse's summaries, attributed to him, as round 14.
+  - **Result:**
+    - the `a63255c` exporter deployment is no longer "by inference";
+    - the retest values are recorded (gap 8.1 s, catch-up 542.4 s, memory bound 32.8 MiB, not enforced);
+    - the console errors are attributed to Cockpit 337's files, and the console is still not clean.
+- **The logs, read directly (2026-12-08):**
+  - **Prompt (summarized):** read the three original logs now in the notes folder; reconcile results and package/font attribution; no reruns or deployments; four items stay pending.
+  - **Confirmed:** the retest values; the `a63255c` deployment; the Cockpit 337 packages behind each console error, all unmodified. The font 404 is a path mismatch between `cockpit-system`'s CSS and `cockpit-ws`'s font location. The console is still not clean.
+  - **Corrected:** round 14's "exit 0" was not in the logs, which report "0 failed check(s)".
+  - **Found:** the 18:41 run's journal shows `pam_unix` authentication failures for `plantmonitor` and no `pam_listfile` line. The `pam_listfile` confirmation rests on the unseen `5b56de5` recheck log. The logs also show that the product account, which has sudo, allows SSH password login; this predates #41 and is out of its scope.
+- **Recheck and preservation logs (2026-12-08):**
+  - **Prompt (summarized):** read the `5b56de5` recheck and final preservation logs; reconcile; keep exit 0 attributed to Jesse's terminal report; no tests or deployments.
+  - **Result:**
+    - the recheck's journal shows `pam_listfile(cockpit:account)` refusing `plantmonitor`, which resolves round 15's discrepancy (the earlier attempt failed at the password);
+    - the page-only redeploy and the final preservation are confirmed from their logs;
+    - the manual stop/recovery stays Jesse's observation; the preservation log's seq is only consistent with a restart.
+- **LAN and Tailscale access (2026-12-08):**
+  - **Prompt (summarized):** record Michael's successful LAN connection as relayed by Jesse, without inferring his browser checks or approval. Record Jesse's Tailscale connectivity as confirmed, kept apart from the tailnet owner/policy and from proof that other devices are denied. Request only Michael's outstanding confirmation and re-review.
+  - **Result:** round 17 of the review record. Tailscale connectivity is a checked item, and the policy item stays open. Michael's LAN connection is a note under his still-open LAN check.
+
 ## Episode: codebase documentation pass (documentation only), 2026-12-08
 
 - **Prompt (summarized):** document the whole maintained codebase for Jesse, Michael and a new contributor. Add file banners, public-interface docs and comments on non-obvious decisions; document scripts, test fixtures and the architecture. Use a separate branch and PR from `main`, kept apart from #41. Change no behaviour, interfaces, thresholds, permissions or dependencies. Record bugs and unclear intent instead of fixing them. Get a focused review. Nothing deployed to the Pi; nothing merged.
@@ -317,3 +495,11 @@ bug that you caught.
   - "proposed" wording in `docs/design.md` for implemented parts;
   - the dashboard not yet on `main`;
   - the `cpu-window.sh` items from #42.
+- **Integration with main and Michael's LAN results (2026-12-09 UTC):**
+  - **Prompt (summarized):** record Michael's confirmed LAN results; inspect the branch and Michael's merged calibration (#44); run the outstanding automated tests and a focused review; reuse the Pi evidence; request Michael's final re-review; tailnet policy and approval stay pending; no merge.
+  - **Found:** #41 conflicted with `main`, only in this file. Michael posted his own LAN results and the access confirmation on #41, and asked for the #44 estimate on the dashboard here or in a follow-up. Jesse chose a follow-up.
+  - **Done:**
+    - merged `main`; tests and sanitizers green on the merged tree;
+    - a real merged-hub advice line traced through the exporter and the page (safe, no percentage shown);
+    - updated the README and design wording;
+    - focused review: no blockers; one should-fix deferred to the follow-up, which keeps the Pi-tested page unchanged.

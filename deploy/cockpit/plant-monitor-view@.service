@@ -1,0 +1,100 @@
+# plant-monitor-view@.service: the read-only snapshot exporter for the
+# plant-monitor Cockpit page. NOT part of the product. See
+# deploy/cockpit/README.md.
+#
+# The instance name is the Pi user that runs plant-monitor@.service. The
+# exporter runs as that same user only so it can read the product's 0700
+# folders WITHOUT changing the product unit or its permissions. Sharing the
+# user is not a security boundary by itself, so the sandbox below enforces
+# what the exporter must never do (all tested; see the README):
+#   - write, chmod, create or delete product files   (ProtectSystem=strict,
+#     ReadOnlyPaths=, ProtectHome=read-only)
+#   - flock a product lock file (would block the hub or supervisor start)
+#     (SystemCallFilter=~flock; lock files also hidden)
+#   - connect to hub.sock and send readings   (~@network-io, no address
+#     families, PrivateNetwork; the socket is also hidden)
+#   - signal, ptrace or write the memory of product processes
+#     (PrivatePIDs=yes: they do not exist in its PID namespace or /proc;
+#     the signal and ptrace syscalls are filtered as well)
+# It writes only its own snapshot in /run/plant-monitor-view (RAM),
+# group plantview, mode 0640.
+#
+# Deliberately NOT linked to plant-monitor@.service: no Requires=, Wants=,
+# BindsTo=, PartOf= or After= on it. Starting, stopping or crashing the
+# exporter (or Cockpit) has no effect on the product, and the reverse.
+
+[Unit]
+Description=Read-only snapshot exporter for the plant-monitor Cockpit page (%i)
+Documentation=file:///home/%i/plant-monitor-dashboard/deploy/cockpit/README.md
+After=local-fs.target
+
+[Service]
+Type=exec
+User=%i
+Group=plantview
+ExecStart=/usr/bin/python3 -I /home/%i/plant-monitor-dashboard/interface/exporter/plant_monitor_view.py \
+    --run-dir /var/lib/plant-monitor/run \
+    --data-dir /var/lib/plant-monitor/data \
+    --home /home/%i \
+    --out /run/plant-monitor-view/snapshot.json \
+    --storage-dump /home/%i/plant-monitor/build/storage-dump \
+    --service-unit plant-monitor@%i.service
+Restart=on-failure
+RestartSec=30s
+RestartPreventExitStatus=2
+TimeoutStopSec=10s
+
+# Its only output: a RAM folder that the page's group can read.
+RuntimeDirectory=plant-monitor-view
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Bounded cost, so monitoring cannot slow capture or storage.
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=5%
+MemoryMax=64M
+TasksMax=8
+
+# Files: everything read-only except its RuntimeDirectory.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/var/lib/plant-monitor
+InaccessiblePaths=-/var/lib/plant-monitor/data/hub.lock -/var/lib/plant-monitor/data/hub.sock -/var/lib/plant-monitor/run/supervisor.lock
+PrivateTmp=yes
+PrivateDevices=yes
+
+# Processes: product processes are invisible (own PID namespace and /proc).
+PrivatePIDs=yes
+ProtectProc=invisible
+
+# No network of any kind, including AF_UNIX (hub.sock).
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=none
+
+# System calls: no sockets, signals, locks, ptrace or cross-process memory.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@network-io kill tkill tgkill pidfd_send_signal rt_sigqueueinfo rt_tgsigqueueinfo flock ptrace process_vm_writev process_vm_readv
+SystemCallErrorNumber=EPERM
+
+# Everything else it never needs.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target

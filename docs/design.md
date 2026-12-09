@@ -416,6 +416,7 @@ The analysis runs inside the hub. Every accepted reading is passed to it, and th
 * The light sensor measures lux rather than photosynthetically active radiation.
 * The soil reading will be treated as a relative value calibrated for one plant and pot, not as a universal moisture percentage.
 * Simulated and replayed readings will always be clearly labeled.
+* **Monitoring interface exception (team agreement; Michael confirmed it in writing on PR #41, 2026-12-08 UTC):** Tailscale is allowed **only** for optional remote access to the read-only Cockpit dashboard, which is reachable over the team's private tailnet (and, since 2026-12-08, optionally the Pi's private LAN address; see below). The sensors, hub, storage and supervisor remain fully functional offline, with no network dependency. This is an explicit exception to the "LAN-only interface" wording, recorded in `CLAUDE.md` in the same limited terms; it is a team agreement, **not** instructor approval. There is no public exposure (no Funnel, no port forwarding, no wildcard listener), and the product unit stays network-free. Cockpit may also listen on the Pi's private LAN address, which `CLAUDE.md` already permits (Jesse's decision, 2026-12-08; Michael confirmed it in writing on PR #41, 2026-12-09 UTC: "I'm good with both local Wi-Fi and optional Tailscale access as long as the plant monitor works offline"); the product account is then blocked from Cockpit logins, so only the read-only viewer account can log in. See `deploy/cockpit/README.md`.
 
 ## Evaluation plan
 

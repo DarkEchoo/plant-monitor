@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- Read-only plant-monitor page for Cockpit. No inline scripts or styles
+     (Cockpit's default Content-Security-Policy). -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Plant monitor</title>
+  <link rel="stylesheet" href="plant-monitor.css">
+  <script src="../base1/cockpit.js"></script>
+  <script type="module" src="view.js"></script>
+</head>
+<body>
+  <main class="pm">
+    <header class="pm-card">
+      <h1>Plant monitor <span class="pm-readonly">read-only</span></h1>
+      <div id="pm-header">Loading snapshot…</div>
+    </header>
+    <div id="pm-banners"></div>
+
+    <section class="pm-card"><h2>Processes</h2><div id="pm-processes"></div></section>
+    <section class="pm-card"><h2>Latest readings</h2><div id="pm-readings"></div></section>
+    <section class="pm-card"><h2>Fault and recovery timeline</h2><div id="pm-timeline"></div></section>
+    <section class="pm-card"><h2>System</h2><div id="pm-system"></div></section>
+    <section class="pm-card"><h2>Stored records (storage-dump)</h2><div id="pm-storage"></div></section>
+    <section class="pm-card"><h2>Soak results</h2><div id="pm-soak"></div></section>
+
+    <section class="pm-card">
+      <h2>Recent logs</h2>
+      <div class="pm-controls">
+        <label><input type="checkbox" name="pm-src" value="supervisor" checked> supervisor</label>
+        <label><input type="checkbox" name="pm-src" value="hub" checked> hub</label>
+        <label><input type="checkbox" name="pm-src" value="light" checked> light</label>
+        <label><input type="checkbox" name="pm-src" value="soil" checked> soil</label>
+        <label>event <input id="pm-event" type="text" placeholder="e.g. child_exit" size="16"></label>
+        <label>lines <input id="pm-lines" type="number" min="10" value="200" step="10"></label>
+        <button id="pm-pause" type="button">Pause log view</button>
+      </div>
+      <div id="pm-logs-body"></div>
+    </section>
+  </main>
+</body>
+</html>

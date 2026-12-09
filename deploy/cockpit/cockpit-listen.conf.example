@@ -1,0 +1,14 @@
+# /etc/systemd/system/cockpit.socket.d/listen.conf on the Pi.
+# Cockpit listens on loopback and the Pi's Tailscale address, never on all
+# interfaces. An optional LAN listener is a separate drop-in that must sort
+# after this file (cockpit-listen-lan.conf.example -> zz-lan.conf). Install this BEFORE installing Cockpit,
+# so it never listens anywhere else, even briefly.
+# Replace TAILSCALE_IPV4 with the output of `tailscale ip -4` on the Pi.
+# The empty ListenStream= line is intentional: it removes the default :9090
+# on every interface. FreeBind=yes lets the socket start before tailscale0
+# has its address (Cockpit guide, "TCP Port and Address").
+[Socket]
+ListenStream=
+ListenStream=127.0.0.1:9090
+ListenStream=TAILSCALE_IPV4:9090
+FreeBind=yes

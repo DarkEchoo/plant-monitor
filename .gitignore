@@ -6,3 +6,4 @@ core
 core.*
 
 demo/
+__pycache__/
