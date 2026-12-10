@@ -459,7 +459,7 @@ and `hub_drops` in the soak report should not change.
 
 ### Path for this Pi (already on `main`)
 
-On the Pi, as Michael, with sudo. No wiring changes, so power stays on. Stop at any step that does not print what it says.
+On the Pi, logged in as the product account `plantmonitor` (so `$USER` names the right service instances), with sudo. No wiring changes, so power stays on. Stop at any step that does not print what it says.
 
 1. **Confirm the starting state:**
    ```sh
@@ -469,9 +469,10 @@ On the Pi, as Michael, with sudo. No wiring changes, so power stays on. Stop at 
    git -C ~/plant-monitor rev-parse --short HEAD        # 467b63f (write it down for rollback)
    systemctl cat plant-monitor-view@$USER.service >/dev/null && echo loaded   # loaded
    ```
-   - If the exporter unit is not loaded (it is runtime-only, so a reboot removes it), reinstall it by "Install after merge" (above) first.
+   - If the exporter unit is not loaded (it is runtime-only, so a reboot removes it), reinstall it by "Install after merge" (above) first. Note that that step installs the exporter in `/etc/systemd/system` and enables the **exporter** (not the product) at boot.
 2. **Copy the data before anything writes again.** Nothing is moved or deleted. While the product is stopped, a plain copy is a consistent copy:
    ```sh
+   sudo du -sh /var/lib/plant-monitor; df -h ~          # the copy needs that much free space
    STAMP=$(date +%Y%m%d-%H%M%S)
    sudo cp -a /var/lib/plant-monitor ~/pm-backup-$STAMP && sudo du -sh ~/pm-backup-$STAMP
    ```
@@ -490,11 +491,13 @@ On the Pi, as Michael, with sudo. No wiring changes, so power stays on. Stop at 
    sudo install -m 644 ~/plant-monitor/interface/cockpit/plant-monitor/* /usr/local/share/cockpit/plant-monitor/
    for f in ~/plant-monitor/interface/cockpit/plant-monitor/*; do cmp -s "$f" /usr/local/share/cockpit/plant-monitor/$(basename "$f") || echo "DIFF $f"; done   # nothing
    ```
-5. **Start the product by hand, never `enable`:**
+5. **Start the product by hand, never `enable`.** `hub.log` keeps earlier runs' lines, so count the recovery lines first:
    ```sh
+   N=$(grep -c 'event=store_recovery' /var/lib/plant-monitor/run/hub.log)
    sudo systemctl start plant-monitor@$USER.service
    systemctl is-enabled plant-monitor@$USER.service     # still disabled
    systemctl is-active plant-monitor@$USER.service plant-monitor-view@$USER.service   # active, active
+   sleep 10; test $(grep -c 'event=store_recovery' /var/lib/plant-monitor/run/hub.log) -gt "$N" && echo new-recovery   # new-recovery
    grep 'event=store_recovery' /var/lib/plant-monitor/run/hub.log | tail -1 | grep -o -E 'result=[A-Z]+|removed_bytes=[0-9]+'   # result=OK removed_bytes=0
    ```
 6. **Verify the band.**
@@ -510,7 +513,7 @@ On the Pi, as Michael, with sudo. No wiring changes, so power stays on. Stop at 
      - `soil_moisture_refs=provisional`.
    - If the band is `none`, wait 2 more minutes and repeat.
    - **In Cockpit,** reload the page so the browser loads the new files. The soil row shows "hub soil band: <BAND> (hub median N raw counts; provisional reference band, not a calibration of this soil)" with `LIVE, CURRENT`.
-   - **Watering advice:** a median from 353 to 500 gives `advice=WATER`; 352 or less gives `CHECK_SOIL_PROBE`.
+   - **Watering advice:** a median from 353 to 500 gives `advice=WATER` (or `LOW_LIGHT_SOIL_DRY` once the light verdict is `LOW`, which takes priority); 352 or less gives `CHECK_SOIL_PROBE`.
    - **Record** the outputs and a screenshot in a new review record, and say plainly whether it worked.
 7. **Stop by hand when the test is over:**
    ```sh
