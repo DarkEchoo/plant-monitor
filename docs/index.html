@@ -415,7 +415,7 @@
           <li>A <strong>read-only</strong> page in Cockpit with the live state of the monitor: processes, the latest readings with their labels and ages, the latest advice code, recovery events and logs. It has no controls.</li>
           <li>A sandboxed exporter (<code>plant-monitor-view@.service</code>) reads the monitor's files every 5 s and runs <code>storage-dump</code> every 5 minutes; the page reads only the exporter's snapshot.</li>
           <li>Access needs a login, over HTTPS on port 9090: the home LAN, or optional Tailscale remote access. Only the read-only viewer account can log in. It is not public.</li>
-          <li>It does not show the moisture percentage yet.</li>
+          <li>It shows the hub's soil category (for example <code>MOIST</code>) beside the raw counts, always labelled as a provisional reference band, not a calibration (PR #51). It does not show the moisture percentage. The Pi shows the category once this page is installed there, a separate step.</li>
           <li>Not part of the product: the monitor runs the same with the dashboard absent, stopped or broken, and with networking disconnected.</li>
         </ul>
       </div>
@@ -543,7 +543,7 @@
           <li>Soil median of the last 5 valid readings (no older than 10 minutes, at least 3 of them), a soil state and a trend from a change of at least 75 counts over 1 hour to 80 minutes.</li>
           <li>Light exposure in millilux-hours over the last 24 complete hours, on the monotonic clock, with coverage. Below 80% coverage the light verdict is "insufficient data".</li>
           <li>A soil median at or below the dry-soil threshold, <strong>500 raw counts</strong>, is <code>DRY</code> and gives <code>WATER</code> advice. The probe check comes first: 352 counts or less is <code>NEAR_AIR</code> and gives <code>CHECK_SOIL_PROBE</code>.</li>
-          <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The 300 and 1000 ends are based on our sensor's readings in air and freshly watered soil and on published readings from the same sensor. Completely dry soil has not been measured, so the percentage is <strong>approximate</strong>.</li>
+          <li>A moisture estimate from <code>(median − 300) × 100 / 700</code>, clamped to 0–100%, with a descriptive band. The 300 and 1000 ends were chosen by the team from our sensor's readings in air and freshly watered soil; published readings of the same sensor do not confirm them or the bands. Completely dry soil has not been measured, so the percentage is <strong>approximate</strong>.</li>
         </ul>
       </div>
       <div class="card">
@@ -595,12 +595,14 @@
     <div class="note sky">
       <p><strong>How the moisture percentage works.</strong> The soil sensor reports raw capacitance counts, not a percentage.
       To turn them into an approximate moisture percentage, we used reference readings: our own sensor read about 322 counts
-      in air and about 850 in freshly watered soil, and we compared these with readings published by other people using the
-      same Adafruit STEMMA soil sensor. From those references we set a scale from 300 counts (0%) to 1000 counts (100%),
-      and the soil condition categories: very dry (under 400), needs water (400–500), getting dry (501–749), healthy and damp
+      in air and about 850 in freshly watered soil. From those references the team chose a scale from 300 counts (0%) to
+      1000 counts (100%), and provisional soil condition categories. A later check of readings published by other people
+      using the same Adafruit STEMMA soil sensor found only loose support, for the reading in air and the sensor's upper limit,
+      not for these category edges or the 500 threshold
+      (<a href="https://github.com/DarkEchoo/plant-monitor/blob/main/docs/reviews/M5-soil-band-external-evidence.md">evidence review</a>). The categories are: very dry (under 400), needs water (400–500), getting dry (501–749), healthy and damp
       (750–849), moist (850–949) and very wet (950 and up).</p>
-      <p><strong>Watering advice.</strong> From the same references we chose <strong>500 raw counts</strong> as the
-      dry-soil threshold. The probe check comes first, so the smoothed soil reading gives:</p>
+      <p><strong>Watering advice.</strong> From our own references the team chose <strong>500 raw counts</strong> as the
+      dry-soil threshold; it is not a measured dry-soil point. The probe check comes first, so the smoothed soil reading gives:</p>
       <ul>
         <li><strong>400–500:</strong> the "needs water" category (<code>NEEDS_WATER</code>), and the advice is <code>WATER</code>.</li>
         <li><strong>353–399:</strong> the "very dry" category (<code>VERY_DRY</code>), and the advice is also <code>WATER</code>.</li>

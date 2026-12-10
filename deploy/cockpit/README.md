@@ -135,7 +135,7 @@ until the sensor is calibrated is **superseded** by PR #44 (merged
 team-chosen ends (300 raw counts = 0%, 1000 = 100%) that are not a
 calibration (`docs/design.md`, "Moisture estimate").
 
-**Soil band (this is the follow-up PR that was planned on #41).**
+**Soil band (#51, merged 2026-12-09; the follow-up planned on #41).**
 - **What the page shows.**
   - The page shows the hub's own `soil_moisture_band` (`VERY_DRY`, `NEEDS_WATER`, `GETTING_DRY`, `HEALTHY_DAMP`, `MOIST`, `VERY_WET`) beside the hub's raw median.
   - The band is always labelled "provisional reference band, not a calibration of this soil". `soil_moisture_refs=measured` would describe only the percentage's ends, not the band limits, so it does not change this label.
@@ -148,7 +148,7 @@ calibration (`docs/design.md`, "Moisture estimate").
   - A name outside that list is shown as unreadable, and a hub that writes no band (the Pi's `v0.1.0`) shows "not reported by this hub version".
 - **The band is not a watering instruction.** Only the hub's `WATER` advice code is.
 - **The bands are not externally validated.** `docs/reviews/M5-soil-band-external-evidence.md` checked published measurements of this sensor. They support a probe-in-air reading (about 320–360) and a high end near the sensor's limit (an arithmetic bound of 1023 in current firmware source; about 1015 measured on older or unknown firmware), but none of the interior band edges.
-- **The Pi still shows "Calibration needed" and no band** until main's hub is deployed in a separate step. Its `v0.1.0` hub writes no band fields.
+- **The Pi still shows "Calibration needed" and no band** until the #51 page is installed there ("Showing soil bands on the Pi" below). Its hub (`467b63f`) already writes the band; a `v0.1.0` hub writes no band fields.
 
 `soil_relative_moisture_pct` stays reserved for a measured calibration, and
 #44 deliberately does not write it. The page never computes a percentage. It shows
@@ -411,7 +411,7 @@ done stays **pending** and blocks the merge.
   - the recovery timeline, 21,127 stored records with 0 bad records, and recent logs.
   
   He did not verify the certificate fingerprint or check the browser console;
-- the page's soil help text on the Pi (`5b56de5`) still says there is "no moisture percentage". That matches the Pi's `v0.1.0` hub. The follow-up that shows the hub's soil band (branch `soil-band-display`) replaces this text in the repository; the Pi's page is unchanged until a separate deployment step;
+- the page's soil help text on the Pi (`5b56de5`) still says there is "no moisture percentage". That matched the Pi's hub at the time (`v0.1.0`; the Pi was updated to `467b63f` on 2026-12-09). #51 (merged) replaced this text in the repository; the Pi's page is unchanged until the separate deployment in "Showing soil bands on the Pi";
 - Tailscale connectivity works as intended, as Jesse reported it. That is not verification of the tailnet's owner or access policy, or proof that other devices are denied; both are still pending.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.
@@ -438,6 +438,217 @@ The steps are the same, from the **merged** commit, with two differences:
 During a later, separately authorized fresh run, also compare one hour with
 the page open and one hour with it closed: light sample spacing, latency
 and `hub_drops` in the soak report should not change.
+
+## Showing soil bands on the Pi (plan, not done)
+
+**Merging does not update the Pi.** Seeing soil bands in Cockpit needs the #51 page installed on the Pi, with a hub that writes `soil_moisture_band`.
+
+**The Pi's state (2026-12-09).**
+- **Checkout:** `~/plant-monitor` was fast-forwarded from `v0.1.0` to `main` at `467b63f` (#41, #49, #50) and rebuilt; `make` and `make test` passed.
+- **Hub:** its hub already writes the band. A `LIVE` advice line showed `soil_moisture_band=MOIST`, `soil_median_counts=854`, `soil_moisture_estimate_pct=79`.
+- **Product:** the installed `plant-monitor@.service` runs `~/plant-monitor/build/*`. It is **stopped and disabled at boot**, and starts only by hand.
+- **Data:** `/var/lib/plant-monitor` holds every earlier run: the soak, the later `v0.1.0` run, and the `467b63f` readings. The `467b63f` hub recovered the storage log with 0 bad records and nothing removed, then appended to it. A copy taken before the update is in `~/pm-backup-20261209-143944`.
+- **Page:** the installed page is the pre-#51 page (the same files as `~/plant-monitor-dashboard`, `5b56de5`), so it shows no band.
+- **Exporter:** it runs from `~/plant-monitor-dashboard` with the runtime-only unit, and `storage-dump` from `~/plant-monitor/build`.
+
+**What is left.** No C source, header or `Makefile` changed between `467b63f` and #52, so the hub and the evidence handling stay as they are. Only the page changes (#51: `parse.js`, `view.js`). This path needs:
+- no second checkout;
+- no drop-in;
+- no `v0.2.0` tag;
+- no move of the data folder.
+
+### Path for this Pi (already on `main`)
+
+On the Pi, logged in as the product account `plantmonitor` (so `$USER` names the right service instances), with sudo. No wiring changes, so power stays on. Stop at any step that does not print what it says.
+
+1. **Confirm the starting state:**
+   ```sh
+   systemctl is-active plant-monitor@$USER.service      # inactive
+   systemctl is-enabled plant-monitor@$USER.service     # disabled
+   git -C ~/plant-monitor status --porcelain            # nothing
+   git -C ~/plant-monitor rev-parse --short HEAD        # 467b63f (write it down for rollback)
+   systemctl cat plant-monitor-view@$USER.service >/dev/null && echo loaded   # loaded
+   ```
+   - If the exporter unit is not loaded (it is runtime-only, so a reboot removes it), reinstall it by "Install after merge" (above) first. Note that that step installs the exporter in `/etc/systemd/system` and enables the **exporter** (not the product) at boot.
+2. **Copy the data before anything writes again.** Nothing is moved or deleted. While the product is stopped, a plain copy is a consistent copy:
+   ```sh
+   sudo du -sh /var/lib/plant-monitor; df -h ~          # the copy needs that much free space
+   STAMP=$(date +%Y%m%d-%H%M%S)
+   sudo cp -a /var/lib/plant-monitor ~/pm-backup-$STAMP && sudo du -sh ~/pm-backup-$STAMP
+   ```
+3. **Fast-forward the checkout and test:**
+   ```sh
+   cd ~/plant-monitor && git fetch origin && git merge --ff-only origin/main
+   git diff --stat 467b63f HEAD -- src include Makefile   # nothing: the product code is unchanged
+   make && make test                                      # both exit 0
+   sh tests/interface/lint_readonly.sh
+   python3 -I -m unittest discover -s tests/interface -p 'test_*.py'   # OK
+   ```
+   - The Pi has no Node.js, so `make interface-test` stops at its Node step. The page's Node tests (`parse.test.mjs`) run on the desktop.
+   - `make` rebuilds the same product code, so the hub keeps its behaviour and its storage format.
+4. **Install the #51 page.** The exporter is unchanged:
+   ```sh
+   sudo install -m 644 ~/plant-monitor/interface/cockpit/plant-monitor/* /usr/local/share/cockpit/plant-monitor/
+   for f in ~/plant-monitor/interface/cockpit/plant-monitor/*; do cmp -s "$f" /usr/local/share/cockpit/plant-monitor/$(basename "$f") || echo "DIFF $f"; done   # nothing
+   ```
+5. **Start the product by hand, never `enable`.** `hub.log` keeps earlier runs' lines, so count the recovery lines first:
+   ```sh
+   N=$(grep -c 'event=store_recovery' /var/lib/plant-monitor/run/hub.log)
+   sudo systemctl start plant-monitor@$USER.service
+   systemctl is-enabled plant-monitor@$USER.service     # still disabled
+   systemctl is-active plant-monitor@$USER.service plant-monitor-view@$USER.service   # active, active
+   sleep 10; test $(grep -c 'event=store_recovery' /var/lib/plant-monitor/run/hub.log) -gt "$N" && echo new-recovery   # new-recovery
+   grep 'event=store_recovery' /var/lib/plant-monitor/run/hub.log | tail -1 | grep -o -E 'result=[A-Z]+|removed_bytes=[0-9]+'   # result=OK removed_bytes=0
+   ```
+6. **Verify the band.**
+   - Soil is read every 60 s, the hub writes advice every 60 s, and it needs 3 valid soil readings in 10 minutes. Wait **4–5 minutes**, then run:
+     ```sh
+     grep 'event=advice' /var/lib/plant-monitor/run/hub.log | tail -1 |
+         grep -o -E '^[A-Z]+|advice=[^ ]+|soil_median_counts=[^ ]+|soil_moisture_band=[^ ]+|soil_moisture_refs=[^ ]+'
+     ```
+   - **Expect:**
+     - `LIVE`;
+     - a median;
+     - a band name;
+     - `soil_moisture_refs=provisional`.
+   - If the band is `none`, wait 2 more minutes and repeat.
+   - **In Cockpit,** reload the page so the browser loads the new files. The soil row shows "hub soil band: <BAND> (hub median N raw counts; provisional reference band, not a calibration of this soil)" with `LIVE, CURRENT`.
+   - **Watering advice:** a median from 353 to 500 gives `advice=WATER` (or `LOW_LIGHT_SOIL_DRY` once the light verdict is `LOW`, which takes priority); 352 or less gives `CHECK_SOIL_PROBE`.
+   - **Record** the outputs and a screenshot in a new review record, and say plainly whether it worked.
+7. **Stop by hand when the test is over:**
+   ```sh
+   sudo systemctl stop plant-monitor@$USER.service
+   ```
+   The next start reopens the same storage log.
+
+**Rollback.** Only the page needs one: the product code is the same as `467b63f`. The pre-#51 page is still in `~/plant-monitor-dashboard`:
+```sh
+sudo install -m 644 ~/plant-monitor-dashboard/interface/cockpit/plant-monitor/* /usr/local/share/cockpit/plant-monitor/
+```
+- **The product:** leave it stopped and disabled (`sudo systemctl stop plant-monitor@$USER.service`).
+- **The checkout:** it can stay on `main`. To rebuild exactly `467b63f`, run `git -C ~/plant-monitor checkout 467b63f && make -C ~/plant-monitor`. That leaves a detached HEAD; `git checkout main` returns.
+- **The data:** never move it back over the folder, and never delete it. The copies from step 2 and `~/pm-backup-20261209-143944` are kept.
+- **Not a rollback target:** no `v0.1.0` build is left on this Pi. Rebuilding `v0.1.0` would be a separate decision.
+
+### Alternative for a Pi still on `v0.1.0` (separate checkout and drop-in)
+
+This was the original plan. It is **not used on Michael's Pi**, which is already on `main`. It suits a Pi whose `~/plant-monitor` must stay at the evaluated `v0.1.0`, or a fresh installation that should start with an empty data folder. Where it says to start or roll back, it keeps the product **disabled at boot** too.
+
+**What it changes.** The product runs main's hub (#44, #49, #51). That includes #49's `WATER` advice at a soil median from 353 to 500, which `v0.1.0` never gave.
+
+**What it keeps:**
+- `v0.1.0` (`~/plant-monitor`, never rebuilt);
+- the unit file (a drop-in overrides only `ExecStart=`);
+- the exporter unit and code (unchanged since `a63255c`, the version on the Pi);
+- the 48-hour soak evidence (moved aside unchanged, with a checksum list, by the existing procedure).
+
+**Decided for this plan:**
+
+| Question | Decision | Why |
+|---|---|---|
+| Release | Tag `v0.2.0` on the commit that merges #52 (or later) | It must contain the drop-in, and it keeps `v0.1.0` as the evaluated release. |
+| Where the build goes | A new clone at `~/plant-monitor-v0.2.0` | `~/plant-monitor` stays at `v0.1.0` for rollback and for the exporter's `storage-dump`. |
+| Where new data goes | A fresh `/var/lib/plant-monitor`, after the old one is moved aside by `deploy/systemd/README.md`, "Keeping old evidence before a fresh run" | The new hub never touches soak evidence. The exporter's paths stay the same. |
+| How the service runs it | The drop-in `deploy/systemd/plant-monitor-v0.2.0.conf` | Generated from the unit's `ExecStart=`. Only the 4 build paths differ. |
+| `storage-dump` used by the exporter | Keep `v0.1.0`'s | Every storage and IPC source change since `v0.1.0` is comments only, so the record format is the same. |
+
+**Checked on the desktop (WSL, systemd 259):**
+- `systemd-analyze verify` exits 0 for `plant-monitor@<user>.service` with the drop-in.
+- Negative control: without the drop-in's empty `ExecStart=`, verify refuses the unit ("more than one ExecStart="). This proves the drop-in is read.
+- The Pi has systemd 257, so step 4 verifies again there.
+
+**Steps (on such a Pi, with sudo).** No wiring changes, so power stays on. Stop at any step that does not print what it says.
+
+0. **Check the exporter unit is loaded.** It was installed runtime-only for #41 (`/run/systemd/system`), so a reboot removes it:
+   ```sh
+   systemctl cat plant-monitor-view@$USER.service >/dev/null && echo loaded
+   ```
+   - If this prints nothing, install the exporter by "Install after merge" (above) before going on.
+   - The exporter itself still runs from `~/plant-monitor-dashboard`; its code is unchanged.
+1. **Tag the release on the commit that merges #52, or a later `main` commit.** Not #51's merge (`5b97664`), which lacks the drop-in. Then check the tag:
+   ```sh
+   git fetch origin && git tag -a v0.2.0 -m "v0.2.0: soil bands, WATER advice, Cockpit soil band" <#52-merge-commit>
+   git cat-file -e v0.2.0:deploy/systemd/plant-monitor-v0.2.0.conf && echo has-drop-in   # has-drop-in
+   git push origin v0.2.0
+   ```
+2. **Build beside `v0.1.0`:**
+   ```sh
+   git clone --branch v0.2.0 https://github.com/DarkEchoo/plant-monitor.git ~/plant-monitor-v0.2.0
+   cd ~/plant-monitor-v0.2.0 && make && make test        # both must exit 0
+   ls -l build/plant-supervisor build/plant-hub build/plant-capture
+   git -C ~/plant-monitor describe --tags                # must still print v0.1.0
+   ```
+3. **Stop the exporter, then set the soak evidence aside.**
+   - The exporter's sandbox bind-mounts `/var/lib/plant-monitor` when it starts, so it must not run across the move:
+     ```sh
+     sudo systemctl stop plant-monitor-view@$USER.service
+     systemctl is-active plant-monitor-view@$USER.service   # inactive
+     ```
+   - **If access times matter as evidence,** record them before the checksum pass. `sha256sum` reads every file, which can update access times. The checksums verify contents only:
+     ```sh
+     mkdir -p ~/plant-monitor-evidence
+     find /var/lib/plant-monitor -type f -printf '%A@ %p\n' > ~/plant-monitor-evidence/atime-before-move.txt
+     ```
+   - Then follow `deploy/systemd/README.md`, "Keeping old evidence before a fresh run", **steps 1–5**, exactly:
+     - disable and stop the product (already stopped, so this only confirms it);
+     - write the checksum list;
+     - `mv` to `/var/lib/plant-monitor.before-$STAMP`;
+     - check the list (no output, exit 0);
+     - record `STAMP`, the moved folder and the manifest in `docs/hardware-acceptance.md`.
+4. **Install the drop-in and check it:**
+   ```sh
+   sudo install -d -m 755 /etc/systemd/system/plant-monitor@.service.d
+   sudo install -m 644 ~/plant-monitor-v0.2.0/deploy/systemd/plant-monitor-v0.2.0.conf \
+       /etc/systemd/system/plant-monitor@.service.d/v0.2.0.conf
+   sudo systemctl daemon-reload
+   systemd-analyze verify plant-monitor@$USER.service    # no output, exit 0
+   systemctl cat plant-monitor@$USER.service | grep -v '^#' | grep -c plant-monitor-v0.2.0/build   # 4
+   ```
+5. **Install the page** from the new clone (the exporter is unchanged):
+   ```sh
+   sudo install -m 644 ~/plant-monitor-v0.2.0/interface/cockpit/plant-monitor/* /usr/local/share/cockpit/plant-monitor/
+   ```
+6. **Start, product first, then the exporter:**
+   ```sh
+   sudo systemctl start plant-monitor@$USER.service        # by hand; not enabled at boot
+   sleep 70; systemctl is-active plant-monitor@$USER.service      # active
+   grep -c 'event=heartbeat_first' /var/lib/plant-monitor/run/supervisor.log   # 3
+   pgrep -a plant- | grep -c plant-monitor-v0.2.0/build           # 4 (supervisor, hub, 2 captures)
+   sudo systemctl start plant-monitor-view@$USER.service
+   systemctl is-active plant-monitor-view@$USER.service           # active
+   ```
+7. **Verify the band.**
+   - Soil is read every 60 s, the hub writes advice every 60 s, and it needs 3 valid soil readings in 10 minutes. A capture's first reading can be dropped as `connect_failed`. So wait **4–5 minutes**, then run:
+     ```sh
+     grep 'event=advice' /var/lib/plant-monitor/run/hub.log | tail -1 |
+         grep -o -E '^[A-Z]+|soil_median_counts=[^ ]+|soil_moisture_band=[^ ]+|soil_moisture_refs=[^ ]+'
+     ```
+   - **Expect:**
+     - `LIVE`;
+     - a median;
+     - a band name;
+     - `soil_moisture_refs=provisional`.
+   - If the band is `none`, wait 2 more minutes and repeat.
+   - **In Cockpit**, the soil row shows "hub soil band: <BAND> (hub median N raw counts; provisional reference band, not a calibration of this soil)" with `LIVE, CURRENT`, and the same text in the hub-analysis notes.
+   - **Record** the outputs and a screenshot in a new review record, and say plainly whether it worked.
+8. **Rollback** (if any step from 4 on fails, or the result is not wanted). The aim is the state before step 3: drop-in removed, product **stopped and disabled**.
+   ```sh
+   sudo systemctl stop plant-monitor-view@$USER.service        # first: it holds the folder
+   sudo systemctl stop plant-monitor@$USER.service
+   sudo rm -f /etc/systemd/system/plant-monitor@.service.d/v0.2.0.conf
+   sudo systemctl daemon-reload
+   systemctl cat plant-monitor@$USER.service | grep -c plant-monitor-v0.2.0   # 0
+   ```
+   - **Only if `/var/lib/plant-monitor` exists** (i.e. step 6 ran): set the v0.2.0 run aside by the same evidence procedure, steps 2–5. If it does not exist, there is nothing to move.
+   - **The soak evidence stays where step 3 moved it,** checked by its manifest. It is never moved back, and no hub is ever pointed at it.
+   - **Restarting `v0.1.0` is a separate decision, not part of the rollback.** It would start a fresh `v0.1.0` run.
+   - **Starting the exporter** again (`sudo systemctl start plant-monitor-view@$USER.service`) needs `/var/lib/plant-monitor` to exist. Without it the unit fails, because its `ReadOnlyPaths=` has no `-` prefix. So start it only after a product run has created the folder.
+   - **The page:** the #51 page also works with `v0.1.0` ("not reported by this hub version"). The earlier page can be reinstalled from `~/plant-monitor-dashboard` if wanted.
+
+**Not covered here:**
+- A new soak or evaluation run.
+- A light target.
+- The intermittent `make asan` failures recorded in #51 (`make test` in step 2 is the gate).
 
 ## Uninstall
 
