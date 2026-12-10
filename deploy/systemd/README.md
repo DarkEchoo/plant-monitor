@@ -172,7 +172,7 @@ systemd rejects a setting, record the exact message before changing it.
 `plant-monitor-v0.2.0.conf` is a drop-in that overrides only `ExecStart=`, so the service runs `/home/<user>/plant-monitor-v0.2.0/build/*` in place of the evaluated `v0.1.0` build in `/home/<user>/plant-monitor`.
 - It was generated from this unit's `ExecStart=`, and only the 4 build paths differ.
 - `systemd-analyze verify` passes with it on the desktop (systemd 259). Without its empty `ExecStart=`, verify refuses the unit.
-- It is **not installed**. The steps, the evidence handling and the rollback are in `deploy/cockpit/README.md`, "Showing soil bands on the Pi".
+- It is **not installed**, and it is not needed on a Pi whose `~/plant-monitor` is already on `main` (Michael's Pi, since 2026-12-09). The steps, the evidence handling and the rollback are in `deploy/cockpit/README.md`, "Showing soil bands on the Pi", under the alternative for a Pi still on `v0.1.0`.
 
 ## Pi tests needed before the soak
 

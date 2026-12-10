@@ -415,7 +415,7 @@
           <li>A <strong>read-only</strong> page in Cockpit with the live state of the monitor: processes, the latest readings with their labels and ages, the latest advice code, recovery events and logs. It has no controls.</li>
           <li>A sandboxed exporter (<code>plant-monitor-view@.service</code>) reads the monitor's files every 5 s and runs <code>storage-dump</code> every 5 minutes; the page reads only the exporter's snapshot.</li>
           <li>Access needs a login, over HTTPS on port 9090: the home LAN, or optional Tailscale remote access. Only the read-only viewer account can log in. It is not public.</li>
-          <li>It shows the hub's soil category (for example <code>MOIST</code>) beside the raw counts, always labelled as a provisional reference band, not a calibration (PR #51). It does not show the moisture percentage. The Pi shows the category only after its hub is updated from <code>v0.1.0</code>, a separate step.</li>
+          <li>It shows the hub's soil category (for example <code>MOIST</code>) beside the raw counts, always labelled as a provisional reference band, not a calibration (PR #51). It does not show the moisture percentage. The Pi shows the category once this page is installed there, a separate step.</li>
           <li>Not part of the product: the monitor runs the same with the dashboard absent, stopped or broken, and with networking disconnected.</li>
         </ul>
       </div>
