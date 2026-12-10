@@ -14,8 +14,8 @@ This is Jesse and Michael's CS-370 term project, at its final (TP3)
 submission. The system is built, tested on the Raspberry Pi with both live
 sensors, and evaluated (`EVALUATION.md`). The evaluation ran tag `v0.1.0`;
 `main` has changed since: the approximate soil-moisture estimate, `WATER`
-advice from a 500-count dry-soil threshold, the optional Cockpit dashboard,
-and documentation (see "Results"). The product works
+advice from a 500-count dry-soil threshold, the optional Cockpit dashboard
+with the hub's soil band, and documentation (see "Results"). The product works
 fully offline: it makes no network calls, and no AI model or cloud service
 runs in it.
 
@@ -265,19 +265,21 @@ served by GitHub Pages) and shows no live data.
 - **Not part of the product.** The monitor runs the same with the dashboard
   absent, stopped or broken, and with networking disconnected. The product
   unit is unchanged.
-- **Status:** built and merged (PR #41). Its setup, tests
-  (`make interface-test`) and Pi validation are in
-  `deploy/cockpit/README.md`.
+- **Status:** built and merged (PR #41; the soil band, PR #51). Its setup,
+  tests (`make interface-test`) and Pi validation are in
+  `deploy/cockpit/README.md`. The soil band was checked on the Pi on
+  2026-12-09 (`docs/reviews/M5-soil-band-pi-results.md`).
 - **Access:** Cockpit's login page, on port 9090 over HTTPS, listens on
   loopback, the team's Tailscale address and, optionally, the Pi's private
   LAN address. Only the read-only viewer account can log in. Tailscale is a
   team exception for this dashboard only, recorded in `CLAUDE.md`; it is
   not instructor approval, and there is no public exposure. The page also
   reads the product unit's status over D-Bus.
-- **Not shown yet:** the soil-moisture percentage. Some of the page's help
-  text was written before PR #49 and still says there is no dry threshold;
-  the advice code it shows (for example `WATER`) comes from the hub and is
-  current.
+- **Soil:** the page shows the hub's soil band (for example `MOIST`) beside
+  the hub's median, labelled as a provisional reference band, not a
+  calibration. It does not show the moisture percentage: that row reads
+  "Calibration needed (no measured dry and wet soil references)". The
+  advice code it shows (for example `WATER`) comes from the hub.
 
 ## Results
 
@@ -285,7 +287,9 @@ From `EVALUATION.md` (Raspberry Pi 3 B+, custom kernel, live sensors, tag
 `v0.1.0`). The soil-moisture estimate and the `WATER` advice were added after
 these runs, so they were unit-tested on the Pi but are not in them. The
 Cockpit dashboard was also added later; its own Pi checks are in
-`deploy/cockpit/README.md`. To rerun exactly what was evaluated, use
+`deploy/cockpit/README.md`. A short hardware check of `main` on the Pi
+(2026-12-09, about 5½ minutes) is in `docs/reviews/M5-soil-band-pi-results.md`;
+it is not part of the evaluation or the soak. To rerun exactly what was evaluated, use
 `git checkout v0.1.0`.
 
 - **Soak:** the installed service ran about 50 h without a reboot. In the
@@ -319,8 +323,11 @@ are not in git (`tools/eval/README.md`).
   chosen, so light is reported but not judged. The watering threshold (500
   raw counts) and the soil-moisture percentage's ends (300 and 1,000) were
   chosen by the team from our sensor's readings in air (about 322) and in
-  freshly watered soil (about 850) and from published readings of the same
-  sensor. Completely dry soil was never measured, so both are approximate.
+  freshly watered soil (about 850). Published readings of the same sensor
+  support only the reading in air and the sensor's upper limit, not the
+  threshold or the band edges
+  (`docs/reviews/M5-soil-band-external-evidence.md`). Completely dry soil
+  was never measured, so both are approximate.
   The `WATER` advice has not been run on the Pi with real dry soil. There
   is no hysteresis: while the soil dries slowly through about 480 to 520
   counts, the advice can switch between `WATER` and the other codes from

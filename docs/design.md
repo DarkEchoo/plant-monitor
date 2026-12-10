@@ -47,7 +47,7 @@ Processes:
 * Light-capture process: collects light readings in lux through I2C
 * Analysis/storage hub: stores raw readings, and calculates daily light exposure and moisture changes from them
 * Supervisor: checks process heartbeats and restarts a process if it stops responding
-* Optional LAN-only interface: displays the plant’s current conditions and recent history (not built on `main` yet; see PR #41)
+* Optional LAN-only interface: displays the plant’s current conditions and recent history (built as the optional read-only Cockpit dashboard, PR #41 and #51; see `deploy/cockpit/README.md`)
 
 The main goal is to determine whether the plant’s current location provides enough light. Soil moisture will provide additional context so the device can distinguish between low-light conditions and possible watering problems.
 
@@ -101,7 +101,7 @@ Format (contract v1, implemented in `include/ipc/heartbeat.h` and `src/ipc/heart
 * **Partial heartbeat:** a partial message at end-of-file is discarded, logged, and counted. End-of-file on the pipe is otherwise handled as the child exiting, using `waitpid`.
 * **Child side:** the pipe's write end is non-blocking. If the write fails with `EAGAIN`, the child logs it and skips that heartbeat. If it fails with `EPIPE` (the supervisor is gone), the child logs the error and exits with a nonzero status. Every heartbeat is also written to the child's text log.
 
-TODO: Decide how the optional LAN interface reads from the hub.
+**Optional interface (decided):** the Cockpit dashboard never reads from the hub. Its sandboxed exporter (`interface/exporter/plant_monitor_view.py`) reads the text logs, runs `storage-dump` on the storage log, and writes a snapshot in `/run/plant-monitor-view`; the page reads only that snapshot, and the product unit's status over D-Bus (`deploy/cockpit/README.md`).
 
 ## Hub and IPC
 

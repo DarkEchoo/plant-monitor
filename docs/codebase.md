@@ -43,6 +43,8 @@ capture process sleeps on absolute `CLOCK_MONOTONIC` deadlines.
 | `plant-soak-recorder` | `src/soak_recorder_main.c` | Observes the processes and logs during a soak (read-only) |
 | `plant-soak-report` | `src/soak_report_main.c` | Summarises a soak from the recorder, text logs and storage |
 | `plant-monitor` | `src/main.c` | `--simulate`: a SIMULATED demo of the analysis only |
+| Cockpit exporter (optional) | `interface/exporter/plant_monitor_view.py` | Not part of the product. Reads the text logs, runs `storage-dump`, writes `/run/plant-monitor-view/snapshot.json`; runs as `plant-monitor-view@.service` |
+| Cockpit page (optional) | `interface/cockpit/plant-monitor/` | Read-only page; reads only the exporter's snapshot and the product unit's status (D-Bus). See `deploy/cockpit/README.md` |
 
 Which `.c` files each program links is listed in the `Makefile`, in its
 `NAME_SRCS` variables.
@@ -67,6 +69,7 @@ the folders; the programs create the files.
 | Child → supervisor | Heartbeat v1: 16 bytes, little-endian, one `write` per message on an inherited pipe (descriptor 3) | `include/ipc/heartbeat.h`; design "Heartbeat messages" |
 | Storage | Append-only file of 48-byte records with CRC-32. Batched; `fdatasync` per batch; recovery before reopening | `include/storage/record.h`, `log_writer.h`, `recovery.h`; design "Storage and data" |
 | Text logs | One `key=value` line per event, starting `LIVE` or `SIMULATED` | `include/sensors/capture_log.h`, `include/hub/hub.h`, `include/supervisor/supervisor_linux.h` |
+| Exporter → Cockpit page (optional) | One JSON snapshot, rewritten every 5 s | `interface/exporter/plant_monitor_view.py`, `interface/cockpit/plant-monitor/parse.js` |
 
 Text-log lines are also an interface. The soak recorder and report
 (`include/soak/kv.h`) and the scripts in `tools/eval/` parse them. Before
@@ -184,8 +187,7 @@ These came up while writing this guide and the code comments. They were
 recorded, not changed, because each one needs a team decision or a code
 change. None of them alters behaviour.
 
-1. **Cockpit dashboard.** The read-only dashboard and its exporter are on the
-   `cockpit-dashboard` branch (PR #41), not on `main`. Once it merges, add
-   it to the program list and the interface table above.
+1. **Cockpit dashboard.** Resolved: merged (PR #41, #51) and added to the
+   program list and the interface table above.
 2. **`tools/eval/cpu-window.sh`.** The open items raised in the PR #42
    discussion are still open. This change does not touch the script.
