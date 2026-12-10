@@ -1,7 +1,9 @@
-<!--
-M5 reflection (Jesse). Written by Jesse, not by Claude.
-About one page covering:
-1. Where Claude was most reliable.
-2. Where Claude was least reliable with real hardware.
-3. One bug Claude introduced that we caught and fixed.
--->
+# M5 Reflection — Jesse
+
+This was the first time I had AI do most of the coding for me. I thought that Claude did an excellent job; however, there were a couple of times when it could've done better. It helped us create tests, document the project, and turn our scripts into working code. At the same time, it also pointed out bugs and errors; the thing is, it created the code and the bugs along with it, only noticing it after plenty of prompts after the fact. Michael and I also had to understand the changes, the feedback that it would give us, and ensure that the code would work properly once it was done.
+
+My main responsibility was to create the sensor capture and I2C communication. This included creating the code for the light sensor and soil sensor. Before we tried running the code on the sensors and hoping that it would work, we ran the tests locally to ensure they worked on the first attempt. This worked perfectly, making the code work on the first try with little to no bugs afterwards. This is mostly where Claude excelled: creating the code, running the tests locally, and ensuring that the sensor results were correct. There was one big flaw with it during the testing process. This was that Claude didn't understand what could've been making ASAN fail, but Michael was able to deduce what the flaw was. I ended up rewriting the kernel to make it have a virtual memory of 48 bits instead of 39, which Claude wasn't able to do for me.
+
+Another thing I learned was how to properly prompt the AI. At a certain point, the chat with Claude would basically go in circles, and I ended up doing the same thing twice. In addition to that, this project has taught me how to communicate with someone who lives in a different state and get the job done properly. Since Michael owns the Raspberry Pi, I relied on him to do the hardware checks and share the results. Towards the end, we ended up getting Tailscale installed on it so I could test some of it myself, but the majority of it was him. We also had to review eachother's PR's, which helped us catch mistakes or bugs in each other's code.
+
+Overall, this project has taught me how useful AI is in programming and that it won't take over software development within the next couple of years. Local tests are also necessary to ensure that the code works without frying any components. If I were to use Claude again for another project, I would have it double-check its work and assume that some of the code it creates might contain bugs and errors. I would also double-check all of the feedback that it gives me to make sure that the project moves in the right direction without getting sidetracked.
