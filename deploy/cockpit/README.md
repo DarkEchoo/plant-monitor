@@ -148,7 +148,7 @@ calibration (`docs/design.md`, "Moisture estimate").
   - A name outside that list is shown as unreadable, and a hub that writes no band (the Pi's `v0.1.0`) shows "not reported by this hub version".
 - **The band is not a watering instruction.** Only the hub's `WATER` advice code is.
 - **The bands are not externally validated.** `docs/reviews/M5-soil-band-external-evidence.md` checked published measurements of this sensor. They support a probe-in-air reading (about 320–360) and a high end near the sensor's limit (an arithmetic bound of 1023 in current firmware source; about 1015 measured on older or unknown firmware), but none of the interior band edges.
-- **The Pi still shows "Calibration needed" and no band** until the #51 page is installed there ("Showing soil bands on the Pi" below). Its hub (`467b63f`) already writes the band; a `v0.1.0` hub writes no band fields.
+- **On the Pi:** the #51 page was installed and checked on 2026-12-09 ("Showing soil bands on the Pi" below; `docs/reviews/M5-soil-band-pi-results.md`). It showed `hub soil band: MOIST` as `LIVE, CURRENT`. A `v0.1.0` hub writes no band fields.
 
 `soil_relative_moisture_pct` stays reserved for a measured calibration, and
 #44 deliberately does not write it. The page never computes a percentage. It shows
@@ -411,7 +411,7 @@ done stays **pending** and blocks the merge.
   - the recovery timeline, 21,127 stored records with 0 bad records, and recent logs.
   
   He did not verify the certificate fingerprint or check the browser console;
-- the page's soil help text on the Pi (`5b56de5`) still says there is "no moisture percentage". That matched the Pi's hub at the time (`v0.1.0`; the Pi was updated to `467b63f` on 2026-12-09). #51 (merged) replaced this text in the repository; the Pi's page is unchanged until the separate deployment in "Showing soil bands on the Pi";
+- the page's soil help text on the Pi (`5b56de5`) still says there is "no moisture percentage". That matched the Pi's hub at the time (`v0.1.0`; the Pi was updated to `467b63f` on 2026-12-09). #51 (merged) replaced this text, and the #51 page was installed on the Pi on 2026-12-09 ("Showing soil bands on the Pi");
 - Tailscale connectivity works as intended, as Jesse reported it. That is not verification of the tailnet's owner or access policy, or proof that other devices are denied; both are still pending.
 
 The exporter runs from the **runtime-only** unit in `/run/systemd/system`. It is not enabled, so after a reboot it is gone and the page shows UNKNOWN until the unit is reinstalled, or until the post-merge install. Memory is **measured but not cgroup-enforced**: the kernel boots with `cgroup_disable=memory`, so `MemoryMax=64M` has no effect there. `tools/pi_timing_check.py` reports the measured peak against the 64 MiB budget, and `LimitDATA=` is only a proposal.
@@ -439,7 +439,9 @@ During a later, separately authorized fresh run, also compare one hour with
 the page open and one hour with it closed: light sample spacing, latency
 and `hub_drops` in the soak report should not change.
 
-## Showing soil bands on the Pi (plan, not done)
+## Showing soil bands on the Pi (done on 2026-12-09)
+
+**Done:** Michael ran "Path for this Pi" below on 2026-12-09 at `cab73f6`; see `docs/reviews/M5-soil-band-pi-results.md`. The rest of this section is the plan as written before that run.
 
 **Merging does not update the Pi.** Seeing soil bands in Cockpit needs the #51 page installed on the Pi, with a hub that writes `soil_moisture_band`.
 
